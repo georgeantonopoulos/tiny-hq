@@ -31,7 +31,8 @@ export const AUTO_DONE = "Everything the owner asked for in this room's chat (th
 
 /** Tiny HQ's own task for a room: one per room, reopened by the owner's next line. */
 export function autoId(room: string): string {
-  const slug = basename(room).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 35) || 'room';
+  const slug = basename(room).toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 27).replace(/^-+|-+$/g, '') || 'room';
+  // Fits the 41-character job id: "auto-" + 27 + "-" + 6.
   // The folder's full path picks the suffix: two rooms both called "app" must not share (and drop) one task.
   return `auto-${slug}-${createHash('sha1').update(room).digest('hex').slice(0, 6)}`;
 }
@@ -97,7 +98,7 @@ export function due(job: Job, room: RoomNow | undefined, now: number, closedByOw
   if (room.ownerAt && now - room.ownerAt < OWNER_TYPING_MS) return false;
   const since = job.checkedAt ?? job.createdAt;
   const worked = (room.workAt ?? 0) > since;
-  if (finished) return now - job.updatedAt < DONE_RECENT_MS && (worked || (job.checkedAt ?? 0) < job.updatedAt) && job.check?.state !== 'full';
+  if (finished) return now - job.updatedAt < DONE_RECENT_MS && (worked || (job.checkedAt ?? 0) < job.updatedAt) && (job.check?.state !== 'full' || job.check.at < job.updatedAt);
   return worked;
 }
 

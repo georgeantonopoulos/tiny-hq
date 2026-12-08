@@ -123,3 +123,15 @@ test('a FULL verdict does not close a task the owner added to while the check ra
   assert.equal(r.job.status, 'active');
   assert.equal(afterVerdict({ ...t, words: t.words!.slice(0, 1) }, { kind: 'full' }, at, now).job.status, 'done');
 });
+
+test('a long folder name still gives a task id the jobs file keeps', () => {
+  const long = '/Users/x/Dev/' + 'a-very-long-project-folder-name-indeed';
+  const t = fileWords([], long, [{ text: 'do it', at: now - 60_000, via: 'room' }], now)[0]!;
+  assert.ok(validJob(JSON.parse(JSON.stringify(t))), t.id);
+});
+
+test('marking a task ready after an earlier FULL verdict brings a fresh check', () => {
+  const t = job({ status: 'ready', checkedAt: now - 3_600_000, check: { state: 'full', at: now - 3_600_000 }, updatedAt: now - 60_000 });
+  assert.equal(due(t, quiet, now, new Set()), true);
+  assert.equal(due({ ...t, updatedAt: now - 3_600_000 }, quiet, now, new Set()), false, 'no new transition, no new check');
+});
