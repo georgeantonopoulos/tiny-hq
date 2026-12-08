@@ -35,6 +35,8 @@ It runs on your Mac, on your own Claude Code plan. There is no server of ours, n
 - **Nothing runs the Mac hot unnoticed.** A simulator left booted for 3 hours is shut down (never while you're using it), test servers a finished session left running are stopped after an hour idle, and any other program using most of a CPU core for an hour is put to you on a button; Tiny HQ never stops those itself.
 - **Optional extras:** a GitHub keeper that watches your repos for other people's pull requests, issues and comments; a coffee room where rooms post what they ran into, on a board every room reads when it starts (no tokens); little office happenings; a disk tidy that, when your disk runs low, clears idle build folders you can rebuild (`tiny-hq disk-tidy` shows what it would clear); phone access over your own Tailscale network.
 
+<p align="center"><img src="docs/whiteboard.png" alt="The whiteboard: a task with its checklist count and a Needs fix label from the work check, and a proposed task started with Go" width="80%"></p>
+
 ## Safe by default
 
 - **No email goes out without you.** Rooms write drafts; you send.
