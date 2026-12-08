@@ -3,7 +3,7 @@
 //   screen click|type|press|hotkey|scroll|move|drag|... <peekaboo's arguments>   (waits for 30 s of stillness)
 import { spawnSync } from 'node:child_process';
 import { DATA_DIR } from '../paths.ts';
-import { clearMarker, DEFAULT_MINUTES, helperInstalled, helperRunning, idleMs, keepAwake, lastInputPath, letSleep, macLocked, markerPath, readLastInput, readMarker, startHelper, STILL_MS, stillEnough, stopHelper, writeLastInput, clearLastInput, ownEvent, writeMarker } from '../team/screen.ts';
+import { AIMED_VERBS, bridgeSafeArgs, bringForward, clearMarker, frontApp, targetApp, withoutTarget, DEFAULT_MINUTES, helperInstalled, helperRunning, idleMs, keepAwake, lastInputPath, letSleep, macLocked, markerPath, readLastInput, readMarker, startHelper, STILL_MS, stillEnough, stopHelper, writeLastInput, clearLastInput, ownEvent, writeMarker } from '../team/screen.ts';
 // @ts-expect-error a plain-JS hook module, no type declarations
 import { INPUT_VERBS, isInput } from '../../hooks/screen-click-guard.mjs';
 
@@ -56,6 +56,12 @@ if (cmd === 'on') {
 // without clicking anything.
 async function input(verb: string, args: string[]): Promise<number> {
   if (!isInput(verb, args)) return spawnSync('peekaboo', [verb, ...args], { stdio: 'inherit' }).status ?? 1; // help or a list: nothing to wait for
+  const aimed = AIMED_VERBS.includes(verb);
+  const app = targetApp(args);
+  if (aimed && !app) {
+    console.log(`Nothing was ${verb === 'type' ? 'typed' : 'clicked'}: name the app it is for with --app "<App name>" (e.g. manager/screen ${verb} --app TextEdit ...). Tiny HQ presses only into that app, and only once it is in front, so nothing lands in another window.`);
+    return 5;
+  }
   const lastPath = lastInputPath(DATA_DIR);
   const asked = Number(process.env.SCREEN_WAIT_S);
   const give = (process.env.SCREEN_WAIT_S && Number.isFinite(asked) && asked >= 0 ? asked : 100) * 1000;
@@ -80,8 +86,15 @@ async function input(verb: string, args: string[]): Promise<number> {
     await new Promise((r) => setTimeout(r, 1000));
   }
   if (told) console.log(`Still for ${STILL_MS / 1000} s after ${Math.round((Date.now() - start) / 1000)} s of waiting; going ahead.`);
+  if (aimed && app && !(await bringForward(app))) {
+    const front = frontApp();
+    console.log(`Nothing was ${verb === 'type' ? 'typed' : 'clicked'}: ${app} would not come to the front${front ? ` (${front.name} is in front)` : ''}. Check the app name (as the Dock shows it, or its bundle id) and that it is running.`);
+    return 6;
+  }
+  const safe = bridgeSafeArgs(aimed ? withoutTarget(args) : args);
+  if (safe.dropped) console.log('Left out --window-id: the screen helper refuses input that names a window. The snapshot or the screen coordinates are enough.');
   const ran = Date.now();
-  const r = spawnSync('peekaboo', [verb, ...args], { stdio: 'inherit' });
+  const r = spawnSync('peekaboo', [verb, ...safe.args], { stdio: 'inherit' });
   const done = Date.now();
   // When the Mac's last input event happened: the next command may go ahead early only while that
   // is still the last event. It counts as the room's own only when it happened while this command

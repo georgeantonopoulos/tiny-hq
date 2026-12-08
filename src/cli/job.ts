@@ -1,26 +1,30 @@
 // manager/job: the open jobs the office keeps moving (see src/team/jobs.ts).
 //   job list
-//   job add <id> "<project folder>" "<title>" --done "<what finished looks like>"
+//   job propose <id> "<project folder>" "<title>" --done "<what finished looks like>" [--check "<item>"]...
+//   job add <id> "<project folder>" "<title>" --done "<what finished looks like>" [--check "<item>"]...
+//   job check <id> add "<item>" | done <number> "<proof>"
 //   job wait <id> "<the one thing the owner must do>" --why <reason> --tried "<what was tried>"   (the office stops nudging)
-//   job hold <id> "<what we're waiting for>" --until <time>   (waiting on an outside event, not The owner: no nudges, no button, resumes by itself)
-//   job go <id>                                       (The owner did their part: back on)
+//   job hold <id> "<what we're waiting for>" --until <time>   (waiting on an outside event, not the owner: no nudges, no button, resumes by itself)
+//   job go <id>                                       (the owner did their part / start a proposed task: back on)
 //   job show <id>                                     (the job and its brief)
 //   job note <id> "<what happened>"                   (a dated Progress line in the brief)
 //   job owe <id> "<what you promised>"                (a promise in a report: part of the job until delivered)
 //   job delivered <id> <number> "<where it is>"
-//   job done <id>                                     (refused while a promise is open)
+//   job ready <id> "<what you checked, how, and on which device>"   (triggers verification; closes to done once verified)
+//   job done <id>                                     (refused while a promise or checklist item is open)
 //   job remove <id>
 // Writes ~/.tiny-hq/manager/jobs.json.
 
 import { heldLine, waitsForList } from '../team/ask-list.ts';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
-import { MANAGER_DIR, MANAGER_NOTES_DIR } from '../paths.ts';
+import { DATA_DIR, MANAGER_DIR, MANAGER_NOTES_DIR } from '../paths.ts';
+import { addSaid, loadWords, recentToManager, wordsPath } from '../team/owner-words.ts';
 import { checkOnlyOwner, takeOnlyOwner } from '../team/only-owner.ts';
 import { addAsk, asksPath, updateAsks } from '../team/asks.ts';
 import { normTarget } from '../team/posts.ts';
 import { holdWatch, holdWatchId, loadSchedule, saveSchedule, schedulePath } from '../team/schedule.ts';
-import { briefPath, briefTemplate, CHECK_EVERY, MAX_OWED, openOwed, trimOwed, describeJobs, emptySections, jobsPath, loadJobs, parseUntil, updateJobs, validJob, type Job } from '../team/jobs.ts';
+import { briefPath, briefTemplate, CHECK_EVERY, MAX_ITEMS, MAX_OWED, MAX_WORDS, openItems, openOwed, trimOwed, describeJobs, emptySections, jobsPath, loadJobs, parseUntil, updateJobs, validJob, type CheckItem, type Job } from '../team/jobs.ts';
 
 const path = jobsPath(MANAGER_NOTES_DIR);
 const [cmd, ...rest] = process.argv.slice(2);
@@ -46,11 +50,23 @@ switch (cmd) {
   case undefined:
     console.log(describeJobs(jobs, base));
     break;
+  case 'propose':
   case 'add': {
-    const i = rest.indexOf('--done');
-    if (i < 0) fail('usage: job add <id> "<project folder>" "<title>" --done "<what finished looks like>"');
-    const [id, folder, title] = rest.slice(0, i);
-    const done = rest.slice(i + 1).join(' ');
+    const proposed = cmd === 'propose';
+    const checkTexts: string[] = [];
+    const args: string[] = [];
+    for (let k = 0; k < rest.length; k++) {
+      if (rest[k] === '--check') {
+        const v = rest[k + 1]?.replace(/[\x00-\x1f\x7f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 240);
+        if (!v) fail('Each --check needs an item description: --check "<what must be verified>"');
+        checkTexts.push(v!);
+        k++;
+      } else args.push(rest[k]!);
+    }
+    const i = args.indexOf('--done');
+    if (i < 0) fail(`usage: job ${cmd} <id> "<project folder>" "<title>" --done "<what finished looks like>" [--check "<item>"]...`);
+    const [id, folder, title] = args.slice(0, i);
+    const done = args.slice(i + 1).join(' ');
     let room = '';
     try {
       room = realpathSync(resolve(folder ?? ''));
@@ -58,18 +74,74 @@ switch (cmd) {
       fail(`No such folder: ${folder}`);
     }
     const old = jobs.find((x) => x.id === id);
-    const j = validJob({ id, room, title, done, status: 'active', createdAt: old?.createdAt ?? Date.now(), updatedAt: Date.now(), owed: old?.owed });
+    const now = Date.now();
+    const items: CheckItem[] | undefined = checkTexts.length
+      ? checkTexts.slice(0, MAX_ITEMS).map((text) => ({ text, at: now }))
+      : old?.items;
+    // The owner's own words go with an active job: their last lines to your manager, and those of any task the
+    // office opened from their typing in this room (that task closes into this one). Proposed tasks wait for their Go.
+    const autos = proposed ? [] : jobs.filter((x) => x.auto && x.status !== 'done' && x.status !== 'proposed' && x.room === room && x.id !== id);
+    const said = proposed ? (old?.words ?? []) : addSaid([...(old?.words ?? []), ...autos.flatMap((a) => a.words ?? [])], recentToManager(loadWords(wordsPath(DATA_DIR)), now)).slice(-MAX_WORDS);
+    const j = validJob({
+      id,
+      room,
+      title,
+      done,
+      status: proposed ? 'proposed' : 'active',
+      createdAt: old?.createdAt ?? now,
+      updatedAt: now,
+      owed: old?.owed,
+      ...(items?.length ? { items } : {}),
+      ...(said.length ? { words: said } : {}),
+    });
     if (!j) fail('Not added: check the id (lowercase-with-dashes), the folder, a title and a --done line.');
     put(j!);
+    for (const a of autos) put({ ...a, status: 'done', updatedAt: now });
+    if (autos.length) console.log(`Folded Tiny HQ's own task${autos.length > 1 ? 's' : ''} for this room into ${j!.id}: ${autos.map((a) => a.id).join(', ')}.`);
     const bp = briefPath(MANAGER_NOTES_DIR, j!.id);
     if (!existsSync(bp)) {
       mkdirSync(dirname(bp), { recursive: true, mode: 0o700 });
       writeFileSync(bp, briefTemplate(j!), { mode: 0o600 });
     }
-    console.log(`${old ? 'Updated' : 'Added'} ${j!.id} in ${base(room)}. The office will keep it moving until: job done ${j!.id}`);
-    const empty = emptySections(readFileSync(bp, 'utf8'));
-    if (empty.length) console.log(`Brief: ${bp}\nFill in before you hand it over (Write tool): ${empty.join(', ')}. Then tell the room: "Job ${j!.id}: read ${bp} first."`);
+    if (proposed) {
+      console.log(`Proposed ${j!.id} in ${base(room)}. It waits on the whiteboard for the owner's 1-click Go (nothing was started).`);
+    } else {
+      console.log(`${old ? 'Updated' : 'Added'} ${j!.id} in ${base(room)}. Tiny HQ will keep it moving until: job done ${j!.id}`);
+      const empty = emptySections(readFileSync(bp, 'utf8'));
+      if (empty.length) console.log(`Brief: ${bp}\nFill in before you hand it over (Write tool): ${empty.join(', ')}. Then tell the room: "Job ${j!.id}: read ${bp} first."`);
+    }
     break;
+  }
+  case 'check': {
+    const j = find(rest[0]);
+    const sub = rest[1];
+    if (sub === 'add') {
+      const text = rest.slice(2).join(' ').replace(/[\x00-\x1f\x7f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 240);
+      if (!text) fail('usage: job check <id> add "<item>"');
+      const cur = j.items ?? [];
+      if (cur.some((c) => c.text.toLowerCase() === text.toLowerCase())) {
+        console.log(`Already on ${j.id}'s checklist: ${text}`);
+        break;
+      }
+      if (cur.length >= MAX_ITEMS) fail(`${j.id} already has ${MAX_ITEMS} checklist items.`);
+      const items = [...cur, { text, at: Date.now() }];
+      put({ ...j, items, updatedAt: Date.now(), ...(j.status === 'done' || j.status === 'ready' ? { status: 'active' as const } : {}) });
+      console.log(`Added checklist item (${items.length}) on ${j.id}: ${text}`);
+      break;
+    }
+    if (sub === 'done') {
+      const n = Number(rest[2]);
+      const item = Number.isInteger(n) && n >= 1 ? j.items?.[n - 1] : undefined;
+      if (!item) fail(`usage: job check <id> done <number> "<proof>"\n${(j.items ?? []).map((c, idx) => `  ${idx + 1}. ${c.done ? '[x] ' : '[ ] '}${c.text}`).join('\n') || '  no checklist items'}`);
+      const proof = rest.slice(3).join(' ').replace(/[\x00-\x1f\x7f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 300);
+      if (!proof) fail('Say how you verified it: job check <id> done <number> "<proof>"');
+      const items = (j.items ?? []).map((c) => (c === item ? { ...c, done: true, doneAt: Date.now(), proof } : c));
+      put({ ...j, items, updatedAt: j.status === 'done' ? j.updatedAt : Date.now() });
+      const left = items.filter((c) => !c.done).length;
+      console.log(`Checked off (${n}) on ${j.id}: ${item!.text}.${left ? ` ${left} left.` : ' Checklist complete.'}`);
+      break;
+    }
+    fail('usage: job check <id> add "<item>" | job check <id> done <number> "<proof>"');
   }
   case 'wait': {
     const proof = takeOnlyOwner(rest);
@@ -106,7 +178,7 @@ switch (cmd) {
     } catch {
       /* keep as written */
     }
-    const asks = updateAsks(asksPath(MANAGER_NOTES_DIR), (all) => addAsk(all, folder, what, Date.now(), undefined, undefined, j.id, undefined, false, undefined, { why: proof.why!.trim().toLowerCase(), tried: proof.tried!, ...(urgent ? { urgent } : {}), ...(isPost ? { post: postText, target: normTarget(postTarget) } : {}) }));
+    const asks = updateAsks(asksPath(MANAGER_NOTES_DIR), (all) => addAsk(all, folder, what, Date.now(), undefined, undefined, j.id, undefined, false, undefined, { why: proof.why!.trim().toLowerCase(), tried: proof.tried!.slice(0, 400), ...(urgent ? { urgent } : {}), ...(isPost ? { post: postText, target: normTarget(postTarget) } : {}) }));
     const rides = asks.find((a) => a.forJob === j.id);
     const isManager = (f: string) => f === realpathSync(MANAGER_DIR);
     if (rides) {
@@ -137,9 +209,19 @@ switch (cmd) {
     console.log(`${j.id} is held until ${new Date(until!).toLocaleString('en-GB')}: waiting for ${what}. No nudges and no button for the owner; it resumes by itself then. The office added a watch for it to the timetable ("${watch.title}", every 2 hours until then; it goes when the job does). To end the hold early: job go ${j.id}`);
     break;
   }
+  case 'rank': {
+    // The owner's order for the 5-hour guard (src/team/five-hour.ts): 1 goes first. "none" clears it.
+    const j = find(rest[0]);
+    const n = rest[1] === 'none' ? undefined : Number(rest[1]);
+    if (rest[1] !== 'none' && (!Number.isInteger(n) || n! < 1 || n! > 99)) fail('usage: job rank <id> <1-99|none>   (1 goes first when the 5-hour guard lets only some rooms work)');
+    const { rank: _r, ...back } = j;
+    put({ ...back, ...(n !== undefined ? { rank: n } : {}), updatedAt: Date.now() });
+    console.log(n !== undefined ? `${j.id} is #${n}: when the 5-hour window runs low, its room keeps working before unranked or later-ranked ones.` : `${j.id} has no rank now.`);
+    break;
+  }
   case 'go': {
     const j = find(rest[0]);
-    const { waitingFor: _w, holdFor: _hf, holdUntil: _hu, ...back } = j;
+    const { waitingFor: _w, holdFor: _hf, holdUntil: _hu, stuckDay: _sd, noSessionDay: _nd, ...back } = j;
     put({ ...back, status: 'active', updatedAt: Date.now(), lastNudge: undefined, nudgesToday: 0 });
     updateAsks(asksPath(MANAGER_NOTES_DIR), (all) => all.filter((a) => a.job !== j.id));
     dropWatch(j.id);
@@ -169,13 +251,37 @@ switch (cmd) {
     if (!item) fail(`usage: job delivered <id> <number> "<where it is>"\n${(j.owed ?? []).map((o, i) => `  ${i + 1}. ${o.delivered ? '(delivered) ' : ''}${o.what}`).join('\n') || '  nothing owed'}`);
     const how = rest.slice(2).join(' ').replace(/[\x00-\x1f\x7f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 300);
     if (!how) fail('Say where it is (a file path, the message you sent, a link): job delivered <id> <number> "<where it is>"');
-    put({ ...j, owed: (j.owed ?? []).map((o) => (o === item ? { ...o, delivered: Date.now(), how } : o)), updatedAt: Date.now() });
-    const left = openOwed(j).length - (item!.delivered ? 0 : 1);
+    put({ ...j, owed: (j.owed ?? []).map((o) => (o === item ? { ...o, delivered: Date.now(), how } : o)), updatedAt: j.status === 'done' ? j.updatedAt : Date.now() }); // a done job keeps its time, so its check isn't sent twice
+    const left = openOwed(j).length - 1;
     console.log(`Delivered on ${j.id}: ${item!.what}.${left ? ` Still owed: ${left}.` : ' Nothing else owed.'}`);
+    break;
+  }
+  case 'ready': {
+    const j = find(rest[0]);
+    const proof = rest.slice(1).join(' ').replace(/[\x00-\x1f\x7f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 500);
+    if (!proof) fail('usage: job ready <id> "<what you checked, how, and on which device>"');
+    const itemsLeft = openItems(j);
+    if (itemsLeft.length)
+      fail(`Not ready: ${j.id} still has unchecked items:\n${itemsLeft.map((c) => `  ${(j.items ?? []).indexOf(c) + 1}. ${c.text}`).join('\n')}\nVerify each, run job check ${j.id} done <number> "<proof>", then job ready ${j.id} "<proof>".`);
+    const owedNow = openOwed(j);
+    if (owedNow.length)
+      fail(`Not ready: ${j.id} still owes what was promised:\n${owedNow.map((o) => `  ${(j.owed ?? []).indexOf(o) + 1}. ${o.what}`).join('\n')}\nDeliver each, run job delivered ${j.id} <number> "<where it is>", then job ready ${j.id} "<proof>".`);
+    const { waitingFor: _w, holdFor: _hf, holdUntil: _hu, ...fin } = j;
+    put({ ...fin, status: 'ready', readyProof: proof, updatedAt: Date.now() });
+    updateAsks(asksPath(MANAGER_NOTES_DIR), (all) => all.filter((a) => a.job !== fin.id));
+    dropWatch(j.id);
+    console.log(`${j.id} is marked ready for verification. Once Tiny HQ's check passes, it closes to done automatically.`);
     break;
   }
   case 'done': {
     const j = find(rest[0]);
+    if (j.status === 'done') {
+      console.log(`${j.id} is already done.`); // no rewrite: Tiny HQ's work check (src/team/work-check.ts) reads it once
+      break;
+    }
+    const itemsLeft = openItems(j);
+    if (itemsLeft.length)
+      fail(`Not done: ${j.id} still has unchecked items:\n${itemsLeft.map((c) => `  ${(j.items ?? []).indexOf(c) + 1}. ${c.text}`).join('\n')}\nVerify each, run job check ${j.id} done <number> "<proof>", then job done ${j.id}.`);
     const owedNow = openOwed(j);
     if (owedNow.length)
       fail(`Not done: ${j.id} still owes what was promised:\n${owedNow.map((o) => `  ${(j.owed ?? []).indexOf(o) + 1}. ${o.what}`).join('\n')}\nDeliver each, run job delivered ${j.id} <number> "<where it is>", then job done ${j.id}.`);
@@ -183,7 +289,7 @@ switch (cmd) {
     put({ ...fin, status: 'done', updatedAt: Date.now() });
     updateAsks(asksPath(MANAGER_NOTES_DIR), (all) => all.filter((a) => a.job !== fin.id));
     dropWatch(j.id);
-    console.log(`${j.id} is done.`);
+    console.log(`${j.id} is done. Once the room is quiet, Tiny HQ checks the work against the owner's words and sends it back if something is missing.`);
     break;
   }
   case 'show': {
@@ -221,5 +327,5 @@ switch (cmd) {
     console.log(`Removed ${rest[0]}.`);
     break;
   default:
-    fail('usage: job list | add ... | show <id> | note <id> "<what>" | wait <id> "<what>" --why <reason> --tried "<what>" | hold <id> "<what>" --until <time> | go <id> | owe <id> "<what>" | delivered <id> <n> "<where>" | done <id> | remove <id>');
+    fail('usage: job list | propose ... | add ... | check <id> add|done ... | show <id> | note <id> "<what>" | wait <id> "<what>" --why <reason> --tried "<what>" | hold <id> "<what>" --until <time> | go <id> | owe <id> "<what>" | delivered <id> <n> "<where>" | ready <id> "<proof>" | done <id> | remove <id>');
 }

@@ -3,9 +3,10 @@ import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { flairDue, flairMap, flairPrompt, loadFlair, parseFlair, projectBrief, RETRY, saveFlair } from '../src/office/flair.ts';
-import { validFlair } from '../web/app/flair-kit.ts';
-import { emblemSpot } from '../web/app/flair.ts';
+import { flairDue, flairEntryAfter, flairMap, flairPrompt, loadFlair, parseFlair, projectBrief, RETRY, saveFlair } from '../src/office/flair.ts';
+import { hasTheme, lum, validFlair } from '../web/app/flair-kit.ts';
+import { desksIn } from '../web/app/furniture.ts';
+import { emblemSpot, muralRect, propSpots } from '../web/app/flair.ts';
 
 const row = (s: string) => s.padEnd(12, '.').slice(0, 12);
 const frameA = Array.from({ length: 12 }, (_, i) => row(i === 5 ? '....aa' : ''));
@@ -31,18 +32,24 @@ test('a bad emblem drops the flair; a bad motto, tint or effect is dropped on it
   const bad = [
     { ...good, emblem: { ...good.emblem, frames: [frameA, frameA] } }, // nothing moves
     { ...good, emblem: { ...good.emblem, frames: [frameA] } }, // one frame
-    { ...good, emblem: { ...good.emblem, frames: [frameA, frameB.slice(1)] } }, // wrong size
-    { ...good, emblem: { ...good.emblem, palette: { a: '#334455' } } }, // b not in the palette
-    { ...good, emblem: { ...good.emblem, palette: { a: 'red', b: '#aa2200' } } },
+    { ...good, emblem: { ...good.emblem, palette: { a: 'red', b: 'blue' } } }, // no colour at all
+    { ...good, emblem: { ...good.emblem, frames: [Array(12).fill('.'.repeat(12)), Array(12).fill('.'.repeat(12))] } }, // nothing drawn
     { ...good, motif: 'see https://example.com' },
     { ...good, motif: '<script>' },
   ];
   for (const b of bad) assert.equal(validFlair(b), undefined, JSON.stringify(b).slice(0, 80));
-  const f = validFlair({ ...good, motto: 'x'.repeat(40), wall: '#202020', floor: 'pink', ambient: { kind: 'explode', colour: '#fff000' } })!;
+  // A miscounted frame is mended, not thrown away: a short row padded, an extra row cut, strangers clear.
+  const mended = validFlair({ ...good, emblem: { ...good.emblem, frames: [frameA, frameB.slice(1)] } })!;
+  assert.equal(mended.emblem.frames[1]!.length, 12);
+  assert.ok(mended.emblem.frames[1]!.every((r) => r.length === 12));
+  assert.ok(validFlair({ ...good, emblem: { ...good.emblem, palette: { a: '#334455' } } })); // b is clear now
+  const f = validFlair({ ...good, motto: 'x'.repeat(40), wall: '#080808', floor: 'pink', ambient: { kind: 'explode', colour: '#fff000' } })!;
   assert.ok(f);
   assert.equal(f.motto, undefined);
-  assert.equal(f.wall, undefined); // too dark for the room's name to read
+  assert.ok(f.wall && lum(f.wall) >= 0.12); // near-black is lifted, never dropped (dropping it lost the whole theme)
+  assert.ok(lum(validFlair({ ...good, wall: '#000000' })!.wall!) >= 0.12);
   assert.equal(f.floor, undefined);
+  assert.equal(validFlair({ ...good, wall: '#1b2233' })!.wall, '#1b2233');
   assert.equal(f.ambient, undefined);
 });
 
@@ -55,7 +62,7 @@ test("the writer's answer: JSON envelope or plain text", () => {
 
 test('rooms owed a flair: none yet, or a failed try six hours old', () => {
   const now = 10 * RETRY;
-  const f = { rooms: { '/a': { at: now, ok: true, flair: validFlair(good)! }, '/b': { at: now - 1000, ok: false }, '/c': { at: now - RETRY, ok: false } } };
+  const f = { rooms: { '/a': { at: now, ok: true, flair: validFlair(good)!, themeTries: 2 }, '/b': { at: now - 1000, ok: false }, '/c': { at: now - RETRY, ok: false } } };
   assert.deepEqual(flairDue(f, ['/a', '/b', '/c', '/d'], now), ['/c', '/d']);
   assert.deepEqual(Object.keys(flairMap(f)), ['/a']);
 });

@@ -5,6 +5,8 @@
 // 12x16 figure, with a hairstyle and an accessory picked from their name, so
 // everyone looks like themselves and keeps the same look between visits.
 
+import type { Character } from './flair-kit.ts';
+
 export type Palette = { skin: string; hair: string; shirt: string };
 
 export const SPRITE_W = 12;
@@ -39,6 +41,10 @@ const HAIR = {
   spiky: ['..H.H.H.H...', '.HHHHHHHHHH.', '.HHHHHHHHHH.', '.HH......HH.'],
   bun: ['....HHHH....', '....HHHH....', '..HHHHHHHH..', '.HHHHHHHHHH.', '.HH......HH.'],
   curly: ['..HH.HH.HH..', '.HHHHHHHHHH.', 'HHHHHHHHHHHH', 'HHH......HHH', 'HH........HH', 'HH........HH'],
+  fluffy: ['...HHHHHH...', '.HHHHHHHHHH.', 'HHHHHHHHHHHH', 'HHHHHHHHHHHH', 'HHH......HHH', 'HH........HH', 'HH........HH'],
+  quiff: ['.....HHHHH..', '...HHHHHHHH.', '..HHHHHHHH..', '.HHHHHHHHHH.', '.HH......HH.'],
+  ponytail: ['....HHHH....', '..HHHHHHHHH.', '.HHHHHHHHHHH', '.HH......HHH', '.H........HH', '..........HH', '..........HH', '...........H'],
+  pigtails: ['....HHHH....', '..HHHHHHHH..', '.HHHHHHHHHH.', 'HHH......HHH', 'HH........HH', 'HH........HH', 'H..........H'],
   beanie: ['....KKKK....', '..KKKKKKKK..', '.KKKKKKKKKK.', '.KKKKKKKKKK.', '.HH......HH.'],
   // The manager's old look: what was left of it, on the sides (unused since the manager grew hair).
   balding: ['............', '............', '...SSSSSS...', '.HSSSSSSSSH.', '.HH......HH.'],
@@ -73,8 +79,80 @@ export function lookFor(name: string): Look {
 export type Frame = 'idle' | 'blink' | 'stepA' | 'stepB';
 
 // The manager wears a red tie; leads wear one in their shirt colour, a shade darker.
-export function personPixels(p: Palette, tie = '#d8443c', frame: Frame = 'idle', look: Look = lookFor('')): (string | null)[][] {
+export const MANAGER_TIE = '#d8443c';
+
+// A themed room's character (flair-kit.ts Character): the outfit repaints the body rows 9-14, the hat
+// the rows above the face, the held item sits above the right hand. Q outfit colour, q its trim,
+// X hat colour, x hat trim; I wood, J metal. Drawn on every frame, so walking, blinking and the
+// working poses keep working on top.
+const OUTFIT_ROWS: Record<string, Record<number, string>> = {
+  robe: { 9: '...QqqqqQ...', 10: '..QQQqqQQQ..', 11: '.AQQQqqQQQA.', 12: '.AQQQQQQQQA.', 13: '..QQQQQQQQ..', 14: '..QQQQQQQQ..', 15: '..qqqqqqqq..' },
+  suit: { 9: '...QqTTqQ...', 10: '..QQqTTqQQ..', 11: '.AQQQTTQQQA.', 12: '.AQQQQQQQQA.', 13: '..QQQQQQQQ..' },
+  apron: { 9: '...CqCCqC...', 10: '..CCqqqqCC..', 11: '.ACCqqqqCCA.', 12: '.ACCqqqqCCA.', 13: '..CCqqqqCC..' },
+  labcoat: { 9: '...QQCCQQ...', 10: '..QQQCCQQQ..', 11: '.AQQQCCQQQA.', 12: '.AQQQCCQQQA.', 13: '..QQQCCQQQ..', 14: '..QQP..PQQ..' },
+  overalls: { 9: '...CQCCQC...', 10: '..CCQQQQCC..', 11: '.ACCQQQQCCA.', 12: '.ACQQQQQQCA.', 13: '..QQQQQQQQ..', 14: '..QQQ..QQQ..' },
+  cape: { 9: '.qqQQTTQQqq.', 10: 'qqqQQTTQQqqq', 11: 'qAqQQTTQQqAq', 12: 'qqqQQQQQQqqq', 13: '.qqQQQQQQqq.' },
+  hoodie: { 9: '..qQQqqQQq..', 10: '..QQQqqQQQ..', 11: '.AQQQQQQQQA.', 12: '.AQQqqqqQQA.', 13: '..QQqqqqQQ..' },
+  jacket: { 9: '...QQTTQQ...', 10: '..QQqTTqQQ..', 11: '.AQQqTTqQQA.', 12: '.AQQqQQqQQA.', 13: '..QQqQQqQQ..' },
+  vest: { 9: '...CQqqQC...', 10: '..CQQqqQQC..', 11: '.ACQQqqQQCA.', 12: '.ACQQqqQQCA.', 13: '..CQQqqQQC..' },
+  trench: { 9: '..qQQTTQQq..', 10: '.qQQQTTQQQq.', 11: 'AqQQQqqQQQqA', 12: '.qQQQqqQQQq.', 13: '.QQQQqqQQQQ.', 14: '.QQQQ..QQQQ.' },
+  smock: { 9: '...QQQQQQ...', 10: '..QQqQQqQQ..', 11: '.AQQQQQQQQA.', 12: '.AQqQQQQqQA.', 13: '..QQQQQQQQ..', 14: '..QQQQQQQQ..' },
+  jersey: { 9: '...QqqqqQ...', 10: '..QQQQQQQQ..', 11: '.AqqqqqqqqA.', 12: '.AQQQqqQQQA.', 13: '..QQQqqQQQ..' },
+};
+const HAT_ROWS: Record<string, Record<number, string>> = {
+  crown: { 0: '..X..XX..X..', 1: '..XXXXXXXX..', 2: '..XxXXXXxX..' },
+  cap: { 1: '...XXXXXX...', 2: '..XXXXXXXX..', 3: '..XXXXXXXXXX' },
+  beanie: { 0: '.....xx.....', 1: '...XXXXXX...', 2: '..XXXXXXXX..', 3: '.xxxxxxxxxx.' },
+  hardhat: { 0: '....xxxx....', 1: '...XXXXXX...', 2: '..XXXXXXXX..', 3: '.XXXXXXXXXX.' },
+  chef: { 0: '..XXXXXXXX..', 1: '.XXXXXXXXXX.', 2: '..XXXXXXXX..', 3: '..xxxxxxxx..' },
+  wizard: { 0: '.....XX.....', 1: '....XXXX....', 2: '...XXxXXX...', 3: '.XXXXXXXXXX.' },
+  beret: { 1: '...XXXXXX...', 2: '.XXXXXXXXXX.', 3: '..XXXXXX....' },
+  visor: { 2: '...XXXXXX...', 3: '.xxxxxxxxxxx' },
+  fedora: { 1: '...XXXXXX...', 2: '..XXxxxxXX..', 3: 'XXXXXXXXXXXX' },
+  goggles: { 1: '...XXXXXX...', 2: '..xXXxxXXx..' },
+  tophat: { 0: '...XXXXXX...', 1: '...XXXXXX...', 2: '...xxxxxx...', 3: '.XXXXXXXXXX.' },
+  bandana: { 1: '...XXXXXX...', 2: '..XXXXXXXX..', 3: '.xXXXXXXXXx.' },
+  flowers: { 1: '..r.y..b.g..', 2: '.ggrgygbgg..' },
+};
+const HELD_ROWS: Record<string, [string, string, string]> = {
+  mug: ['..', 'ww', 'wy'],
+  wrench: ['JJ', '.J', '.J'],
+  brush: ['.b', '.I', '.I'],
+  tablet: ['JJ', 'Jb', 'JJ'],
+  wand: ['.y', '.I', '.I'],
+  book: ['rr', 'rw', 'rr'],
+  magnifier: ['bb', 'bb', '.I'],
+  controller: ['..', 'JJ', 'rb'],
+  flower: ['rr', '.g', '.g'],
+  pawn: ['.w', '.w', 'ww'],
+  clapper: ['wE', 'EE', 'EE'],
+  camera: ['EE', 'EJ', 'EE'],
+  reel: ['yy', 'Jy', 'yy'],
+  pencil: ['.y', '.y', '.r'],
+};
+
+function dress(g: string[][], ch: Character): void {
+  const put = (rows: Record<number, string>, x0 = 0) => {
+    for (const [j, row] of Object.entries(rows)) [...row].forEach((c, i) => c !== '.' && (g[Number(j)]![x0 + i] = c));
+  };
+  put(OUTFIT_ROWS[ch.outfit] ?? {});
+  put(HAT_ROWS[ch.hat] ?? {});
+  const held = HELD_ROWS[ch.held];
+  if (held) held.forEach((row, k) => [...row].forEach((c, i) => c !== '.' && (g[8 + k]![10 + i] = c)));
+}
+
+// A themed room can set its lead's hairstyle and switch their glasses on or off (flair-kit.ts Character).
+export function withRoomLook(look: Look, char: Pick<Character, 'glasses' | 'hairStyle'> | undefined): Look {
+  if (char?.hairStyle) look = { ...look, hair: char.hairStyle };
+  if (char?.glasses === false && look.extra === 'glasses') return { ...look, extra: 'none' };
+  if (char?.glasses === true) return { ...look, extra: 'glasses' };
+  return look;
+}
+
+export function personPixels(p: Palette, tie = '#d8443c', frame: Frame = 'idle', look: Look = lookFor(''), char?: Character): (string | null)[][] {
   const g = BASE.map((r) => [...r]);
+  look = withRoomLook(look, char);
+  if (char?.hat === 'headphones') look = { ...look, extra: 'headphones', accessory: char.hatColour };
   HAIR[look.hair].forEach((row, j) => [...row].forEach((ch, i) => ch !== '.' && (g[j]![i] = ch)));
   if (look.extra === 'glasses') {
     g[5] = [...'.GGGGGGGGGG.'];
@@ -125,9 +203,16 @@ export function personPixels(p: Palette, tie = '#d8443c', frame: Frame = 'idle',
     g[14] = [...'...PPPPPP...'];
     g[15] = [...'...OOOOOO...'];
   }
+  if (char) dress(g, char);
   const map: Record<string, string | null> = {
     '.': null,
-    H: p.hair,
+    Q: char?.main ?? null,
+    q: char?.accent ?? null,
+    X: char?.hatColour ?? null,
+    x: char?.accent ?? null,
+    I: '#8a5a33',
+    J: '#aab2c0',
+    H: char?.hair ?? p.hair,
     S: p.skin,
     A: p.skin,
     E: '#2a2230',

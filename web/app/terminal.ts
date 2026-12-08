@@ -9,6 +9,8 @@ import { isRemote, type Api } from './api.ts';
 import { phoneTyping } from './phone-typing.ts';
 import { tabColours } from './tab-colours.ts';
 import { dropMouseModeSet, mouseHeld, watchMouseHeld, type MouseMode } from './mouse-hold.ts';
+import { copyClaudeSelection } from './term-copy.ts';
+import { scrollStrip } from './scroll-strip.ts';
 
 interface XTerm {
   cols: number;
@@ -20,7 +22,10 @@ interface XTerm {
   loadAddon(a: unknown): void;
   registerLinkProvider(p: { provideLinks(y: number, cb: (links: { range: { start: { x: number; y: number }; end: { x: number; y: number } }; text: string; activate(e: MouseEvent, text: string): void }[] | undefined) => void): void }): { dispose(): void };
   buffer: { active: { length: number; getLine(y: number): { isWrapped: boolean; length: number; translateToString(trim?: boolean): string; getCell(x: number): { getChars(): string; getWidth(): number } | undefined } | undefined } };
-  parser: { registerCsiHandler(id: { prefix?: string; final: string }, cb: (params: (number | number[])[]) => boolean): { dispose(): void } };
+  parser: { registerCsiHandler(id: { prefix?: string; final: string }, cb: (params: (number | number[])[]) => boolean): { dispose(): void }; registerOscHandler(ident: number, cb: (data: string) => boolean): { dispose(): void } };
+  hasSelection(): boolean;
+  textarea?: HTMLTextAreaElement;
+  element?: HTMLElement;
   modes: { mouseTrackingMode: MouseMode };
   focus(): void;
   scrollToBottom(): void;
@@ -99,6 +104,7 @@ export class TerminalPanel {
       fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
       fontSize: 13,
       allowProposedApi: false,
+      rightClickSelectsWord: false, // right-click Copy gives Claude Code's selection, not the word under the pointer (term-copy.ts)
       theme: { background: '#1e1e2e', foreground: '#cdd6f4' },
     });
     const fit = new FitAddon.FitAddon();
@@ -108,6 +114,7 @@ export class TerminalPanel {
     // Dragging to select keeps reaching Claude Code while the button is held (mouse-hold.ts).
     watchMouseHeld();
     xterm.parser.registerCsiHandler({ prefix: '?', final: 'h' }, (params) => dropMouseModeSet(params, xterm.modes.mouseTrackingMode, mouseHeld()));
+    copyClaudeSelection(xterm, this.body, isRemote());
     // Web addresses in the chat open in a new tab when tapped or clicked (copying one out of the chat
     // is hard on a phone), including ones that wrap onto the next line. A file or folder path opens
     // Finder there, on the Mac.
@@ -196,7 +203,10 @@ export class TerminalPanel {
     });
     // Claude Code takes over the whole screen and scrolls itself on mouse-wheel
     // signals. A finger swipe sends none, so vertical swipes become wheel turns.
-    const offSwipe = swipeToScroll(this.body);
+    const offTouch = swipeToScroll(this.body);
+    // A strip down the right edge scrolls the chat when held and dragged.
+    const offStrip = scrollStrip(this.body);
+    const offSwipe = () => { offTouch(); offStrip(); };
 
     // The terminal fits whatever space the layout gives it (dock, drag, keyboard).
     const sizer = new ResizeObserver(() => fit.fit());
@@ -596,7 +606,7 @@ function swipeToScroll(host: HTMLElement): () => void {
   let travelled = 0;
   const target = () => host.querySelector('.xterm-screen') ?? host;
   const start = (e: TouchEvent) => {
-    if (e.touches.length !== 1) return (last = null);
+    if (e.touches.length !== 1 || (e.target as HTMLElement).closest?.('.scroll-strip')) return (last = null);
     last = { x: e.touches[0]!.clientX, y: e.touches[0]!.clientY };
     travelled = 0;
   };

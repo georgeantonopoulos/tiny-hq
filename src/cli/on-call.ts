@@ -18,7 +18,7 @@ const onCall = loadConfig(process.env.CM_CONFIG_PATH ?? CONFIG_PATH).onCallProje
 if (!isOnCall(folder, onCall)) process.exit(0);
 const jobs = loadJobs(process.env.CM_JOBS_PATH ?? jobsPath(MANAGER_NOTES_DIR));
 const room = onCall.find((p) => isOnCall(folder, [p]))!;
-if (jobs.some((j) => j.status !== 'done' && isOnCall(j.room, [room]))) process.exit(0);
+if (jobs.some((j) => j.status !== 'done' && j.status !== 'proposed' && isOnCall(j.room, [room]))) process.exit(0);
 console.error(
   `delegate: ${folder} is an on-call room: it starts only when the owner asks it something (their click on the floor) or for an open job the owner gave it (manager/job add). Nothing was started.`,
 );

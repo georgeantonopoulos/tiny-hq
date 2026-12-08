@@ -88,3 +88,11 @@ test('quick links: a program link starts its program once, detached, and the pag
     }
   }
 });
+
+test('quick links: the bar folds away and remembers it on the device', () => {
+  const read = (f: string) => readFileSync(new URL(`../${f}`, import.meta.url), 'utf8');
+  const page = read('web/app/quick-links.ts');
+  assert.match(page, /if \(links\.length\) dock\.append\(foldButton\(dock\)\)/);
+  assert.match(page, /localStorage\.setItem\(FOLD_KEY/);
+  assert.match(read('web/style.css'), /\.dock\.folded \.dock-link \{ display: none; \}/);
+});

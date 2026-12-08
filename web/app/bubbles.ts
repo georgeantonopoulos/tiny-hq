@@ -42,6 +42,8 @@ export interface AskInfo {
   still?: string; // the SHA-256 of that file, when the office has a still frame of it to show
   held?: number; // not urgent: comes up with the owner's list at this time; a small clock until then, answerable early
   media?: string; // the one file the post carries (its name and size): Approve lets only that file up, and the post can't go without it
+  looks?: string[]; // pictures of the change the button carries (--look), by SHA-256
+  noLook?: string; // a merge button with nothing to look at: why
   deploy?: { changes: string; proven: string; commits: string[] }; // a deploy: what changes, what was proven where, the commits going out
   hands?: boolean; // a step only the owner's hands can do: Done, I did it / Stuck
   password?: boolean; // a sign-in only the owner can do: Done, I did it / You sign in (saved passkey or password manager) / No
@@ -85,7 +87,7 @@ const MAX_MESSAGE = 6000;
 // Nothing the owner sees changed. `held` counts: at list time the same question stops being held,
 // and an open page must turn its 🕐 into a "?".
 export function sameAsk(a: AskInfo, b: AskInfo): boolean {
-  return a.id === b.id && a.question === b.question && a.more === b.more && (a.options ?? []).join('\n') === (b.options ?? []).join('\n') && a.tried === b.tried && a.password === b.password && a.hands === b.hands && a.post === b.post && a.target === b.target && a.media === b.media && a.still === b.still && a.held === b.held && JSON.stringify(a.deploy) === JSON.stringify(b.deploy);
+  return a.id === b.id && a.question === b.question && a.more === b.more && (a.options ?? []).join('\n') === (b.options ?? []).join('\n') && a.tried === b.tried && a.password === b.password && a.hands === b.hands && a.post === b.post && a.target === b.target && a.media === b.media && a.still === b.still && (a.looks ?? []).join() === (b.looks ?? []).join() && a.noLook === b.noLook && a.held === b.held && JSON.stringify(a.deploy) === JSON.stringify(b.deploy);
 }
 
 export class Bubbles {
@@ -422,6 +424,27 @@ export class Bubbles {
       t.className = 'tried';
       linkify(t, `${ask.hands ? 'More: ' : 'Already tried: '}${ask.tried}`);
       q.append(document.createElement('br'), t);
+    }
+    // What the change looks like (--look: pictures before the owner is asked to merge).
+    // Tap a picture to see it full width.
+    if (ask.looks?.length && this.loadStill) {
+      const label = document.createElement('small');
+      label.className = 'tried';
+      label.textContent = ask.looks.length === 1 ? 'What it looks like (tap to enlarge):' : `What it looks like, ${ask.looks.length} pictures (tap to enlarge):`;
+      q.append(document.createElement('br'), label);
+      for (const sha of ask.looks) {
+        const img = document.createElement('img');
+        img.className = 'post-still look-still';
+        img.alt = 'Picture of the change';
+        img.addEventListener('click', () => img.classList.toggle('big'));
+        q.append(img);
+        void this.loadStill(sha).then((src) => (src ? (img.src = src) : img.remove()));
+      }
+    } else if (ask.noLook) {
+      const n = document.createElement('small');
+      n.className = 'tried';
+      n.textContent = `No pictures: ${ask.noLook}`;
+      q.append(document.createElement('br'), n);
     }
     const row = document.createElement('div');
     row.className = ask.options ? 'ask-row choices' : 'ask-row';

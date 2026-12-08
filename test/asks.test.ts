@@ -1,19 +1,28 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { addAsk, answerLine, jobAnswered, oldestPerFolder, oneQuestionPerJob, validAsk } from '../src/team/asks.ts';
+import { addAsk, answerLine, MAX_ASKS_PER_FOLDER, roomIsFull, jobAnswered, oldestPerFolder, oneQuestionPerJob, validAsk } from '../src/team/asks.ts';
 import { queuedAfter } from '../src/terminal/queued.ts';
 
-test('a folder can have several open questions: a new one joins, the same one again refreshes, past five the oldest goes', () => {
+test('a folder can have several open questions: a new one joins, the same one again refreshes, none is ever pushed off', () => {
   let asks = addAsk([], '/Users/g/Dev/Watch Face', 'Publish the closed-testing release?', 1, 'aaaaaaaa');
   asks = addAsk(asks, '/Users/g/Dev/Lumen', 'Ship 1.5?', 2, 'bbbbbbbb');
   asks = addAsk(asks, '/Users/g/Dev/Watch Face', 'Roll it out to 100%?', 3, 'cccccccc');
-  // The second Watch Face question no longer wipes the first (the manager's second ask erased their first).
+  // The second Watch Face question no longer wipes the first.
   assert.deepEqual(asks.map((a) => a.question).sort(), ['Publish the closed-testing release?', 'Roll it out to 100%?', 'Ship 1.5?']);
   asks = addAsk(asks, '/Users/g/Dev/Watch Face', 'Roll it out to 100%?', 4, 'dddddddd');
   assert.equal(asks.filter((a) => a.folder.endsWith('Watch Face')).length, 2);
   for (let i = 0; i < 6; i++) asks = addAsk(asks, '/Users/g/Dev/Lumen', `Q${i}?`, 10 + i, `q${i}aaaaaa`);
-  assert.equal(asks.filter((a) => a.folder.endsWith('Lumen')).length, 5);
-  assert.ok(!asks.some((a) => a.question === 'Ship 1.5?'));
+  // Dropping the oldest without a word made buttons vanish from the owner's list.
+  assert.equal(asks.filter((a) => a.folder.endsWith('Lumen')).length, 7);
+  assert.ok(asks.some((a) => a.question === 'Ship 1.5?'));
+});
+
+test('a full room is refused a new button; asking one already up again is not', () => {
+  let asks: ReturnType<typeof addAsk> = [];
+  for (let i = 0; i < MAX_ASKS_PER_FOLDER; i++) asks = addAsk(asks, '/r', `Q${i}?`, i, `q${i}aaaaaa`);
+  assert.ok(roomIsFull(asks, '/r', 'One more?'));
+  assert.ok(!roomIsFull(asks, '/r', 'Q3?'));
+  assert.ok(!roomIsFull(asks, '/other', 'One more?'));
 });
 
 test('the floor shows each folder\'s newest question and how many older ones wait behind it', () => {

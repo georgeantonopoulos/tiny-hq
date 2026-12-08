@@ -19,6 +19,7 @@ export interface StatusSession {
   cwd?: string; // its real folder, to match open questions and jobs by folder
   lastActive?: number; // its last real message (lastActiveAt), for closing left-overs
   room?: string; // the room it works in, if any
+  address?: string; // live socket address (uds:/tmp/cc-socks/<pid>.sock) for SendMessage
   action?: string; // its last action, in plain words
   waiting?: { kind: 'question' | 'permission' | 'unknown'; text: string };
 }
@@ -40,7 +41,8 @@ export function sessionLine(s: StatusSession): string {
     parts.push(`${what}${oneLine(s.waiting.text)}. It can't read messages until the owner opens its room`);
   } else if (s.state === 'blocked') parts.push(`marked blocked, reason unclear (${oneLine(s.waiting?.text ?? 'no detail')}); the owner should open its room`);
   else if (s.action) parts.push(`last action: ${oneLine(s.action)}`);
-  if (s.name) parts.push(`SendMessage to \`${oneLine(s.name)}\``);
+  const target = s.address ?? s.name;
+  if (target) parts.push(`SendMessage to \`${oneLine(target)}\``);
   return `- ${parts.join(' · ')}`;
 }
 

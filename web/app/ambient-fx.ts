@@ -502,3 +502,70 @@ export function scene(kind: Exclude<Scene, 'neonflicker'>, st: Stage, rnd: () =>
     }
   }
 }
+
+// The food truck (web/app/outings.ts): a little van with a serving hatch and a striped awning,
+// drawn with its bottom-centre at (0, 0), facing right. `open` lifts the awning and lights the
+// hatch; the name board sits on the roof. About 150 x 92 px.
+export interface Truck {
+  c: Container;
+  hatchX: number; // the middle of the serving hatch, from the truck's centre
+  open(on: boolean): void;
+  wheels(turn: number): void;
+}
+
+export function drawTruck(name: string, night: boolean): Truck {
+  const c = new PIXI.Container();
+  const body = new PIXI.Graphics();
+  body.ellipse(0, 0, 76, 6).fill({ color: 0x000000, alpha: 0.25 }); // shadow on the road
+  // The box: cream with a teal belt, the cab at the front (right).
+  body.roundRect(-72, -66, 104, 58, 4).fill(0xfdf3d8);
+  body.rect(-72, -22, 104, 10).fill(0x2f8f8a);
+  body.rect(-72, -66, 104, 5).fill(0xe8dcc0);
+  body.roundRect(32, -48, 40, 40, 6).fill(0x2f8f8a);
+  body.roundRect(46, -44, 22, 16, 3).fill(night ? 0x6f86a8 : 0xa9d6f0); // windscreen
+  body.rect(66, -16, 6, 5).fill(0xf2c84b); // headlight
+  body.rect(-74, -12, 148, 4).fill(0x3a3346); // bumper line
+  // Price board by the hatch.
+  body.roundRect(8, -58, 18, 26, 2).fill(0x2a2636);
+  for (let i = 0; i < 4; i++) body.rect(11, -54 + i * 6, 12, 1.5).fill(0xfdfaf3);
+  c.addChild(body);
+
+  const hatchX = -26;
+  const hatch = new PIXI.Graphics();
+  c.addChild(hatch);
+  const awning = new PIXI.Graphics();
+  for (let i = 0; i < 7; i++) awning.rect(hatchX - 35 + i * 10, 0, 10, 10).fill(i % 2 ? 0xfdfaf3 : 0xe05a5a);
+  for (let i = 0; i < 7; i++) awning.circle(hatchX - 30 + i * 10, 10, 5).fill(i % 2 ? 0xfdfaf3 : 0xe05a5a);
+  awning.position.set(0, -62);
+  c.addChild(awning);
+
+  const wheelG: Graphics[] = [];
+  for (const wx of [-46, 46]) {
+    const w = new PIXI.Graphics();
+    w.circle(0, 0, 10).fill(0x221d28);
+    w.circle(0, 0, 4).fill(0xc9c3b8);
+    w.rect(-1, -9, 2, 6).fill(0x5d5470);
+    w.position.set(wx, -8);
+    c.addChild(w);
+    wheelG.push(w);
+  }
+
+  // The name board on the roof.
+  const board = new PIXI.Graphics();
+  const label = new PIXI.Text({ text: name.toUpperCase(), style: { fontFamily: 'ui-rounded, system-ui, sans-serif', fontSize: 11, fontWeight: '900', fill: 0xfff3d1, letterSpacing: 1 } });
+  const bw = Math.max(70, label.width + 16);
+  board.roundRect(-20 - bw / 2, -88, bw, 20, 4).fill(0xe05a5a);
+  board.rect(-22, -68, 4, 3).fill(0x3a3346);
+  label.anchor.set(0.5);
+  label.position.set(-20, -78);
+  c.addChild(board, label);
+
+  const open = (on: boolean) => {
+    hatch.clear();
+    hatch.roundRect(hatchX - 30, -56, 60, 26, 2).fill(on ? (night ? 0xffd36b : 0xffe6a8) : 0x8a8196);
+    if (on) hatch.rect(hatchX - 30, -34, 60, 4).fill(0xb5654a); // the counter
+    awning.scale.y = on ? 1 : 0.2;
+  };
+  open(false);
+  return { c, hatchX, open, wheels: (turn) => wheelG.forEach((w) => (w.rotation = turn)) };
+}

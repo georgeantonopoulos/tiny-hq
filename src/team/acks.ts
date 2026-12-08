@@ -46,6 +46,33 @@ export function addAck(path: string, a: PendingAck): void {
   saveAcks(path, [...loadAcks(path).filter((x) => x.why || !(x.sessionId === a.sessionId && x.question === a.question)), a]);
 }
 
+// Every line Tiny HQ types after a click, kept for two hours whether or not the room has taken it up
+// (acks.json drops an answer once it is taken up). Reading the owner's words skips these, so a line the
+// office typed for them is not mistaken for them typing it again.
+export const OFFICE_TYPED_MS = 2 * 60 * 60_000;
+export type OfficeTyped = { sessionId: string; answer: string; at: number };
+export const officeTypedPath = (notesDir: string): string => join(notesDir, 'office-typed.json');
+
+export function loadOfficeTyped(path: string, now: number): OfficeTyped[] {
+  try {
+    const raw = JSON.parse(readFileSync(path, 'utf8')) as { lines?: unknown };
+    return (Array.isArray(raw.lines) ? raw.lines : []).filter(
+      (l): l is OfficeTyped =>
+        !!l && typeof l === 'object' && typeof (l as OfficeTyped).sessionId === 'string' && typeof (l as OfficeTyped).answer === 'string' && typeof (l as OfficeTyped).at === 'number' && now - (l as OfficeTyped).at <= OFFICE_TYPED_MS,
+    );
+  } catch {
+    return [];
+  }
+}
+
+export function noteOfficeTyped(path: string, l: OfficeTyped): void {
+  const kept = [...loadOfficeTyped(path, l.at), l];
+  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+  const tmp = `${path}.${process.pid}.tmp`;
+  writeFileSync(tmp, JSON.stringify({ lines: kept.slice(-200) }, null, 2) + '\n', { mode: 0o600 });
+  renameSync(tmp, path);
+}
+
 // What Claude Code writes in place of a reply when it can't reach the model or isn't signed in.
 const BROKEN = /API Error|Please run \/login|Invalid API key|OAuth token has expired|Credit balance is too low|usage limit reached|overloaded_error/i;
 

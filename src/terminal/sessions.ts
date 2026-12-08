@@ -793,8 +793,15 @@ function clamp(n: number, lo: number, hi: number, dflt: number): number {
   return Number.isFinite(n) ? Math.max(lo, Math.min(hi, Math.round(n))) : dflt;
 }
 
+// A live session's socket address (uds:/tmp/cc-socks/<pid>.sock), which SendMessage takes as-is
+// even if Claude Code renames the session or another session shares its name. Falls back to `fallback`
+// when no socket file is present.
+export function sessionAddress(pid: number | undefined, fallback?: string, sockDir = '/tmp/cc-socks'): string | undefined {
+  const sock = pid ? join(sockDir, `${pid}.sock`) : '';
+  return sock && existsSync(sock) ? `uds:${sock}` : fallback;
+}
+
 // The live manager's address for rooms (see writeManagerAddress in src/daemon/main.ts).
 export function managerAddress(pid: number | undefined, sockDir = '/tmp/cc-socks'): string {
-  const sock = pid ? join(sockDir, `${pid}.sock`) : '';
-  return sock && existsSync(sock) ? `uds:${sock}` : 'Manager';
+  return sessionAddress(pid, 'Manager', sockDir)!;
 }

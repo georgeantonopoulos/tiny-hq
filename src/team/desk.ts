@@ -15,8 +15,10 @@
 // leaves the originals where they were, so nothing is lost and old ids keep opening.
 
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
-import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs';
-import { basename, dirname, join, sep } from 'node:path';
+import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
+import { basename, dirname, extname, isAbsolute, join, resolve, sep } from 'node:path';
 
 export interface Report {
   id: string;
@@ -199,19 +201,71 @@ function placeFor(root: string, folder: string, title: string, at: number, id: s
   return existsSync(join(root, path)) ? `${f}/${name} (${ymd(at)}, ${id}).${ext}` : path;
 }
 
+// ---- One document per topic: a document is updated, not filed again as a new version ----
+
+// What a report is about: its title without version marks ("v3", "(current)", "(links checked)"),
+// and only the part before a colon when that part names something on its own (12 letters or more).
+// Tiny HQ's own reports (evening notes, "Sent back three times: <job>") share prefixes across
+// different things, so for them the whole title counts.
+export function topicOf(title: string, from = ''): string {
+  const norm = (x: string) =>
+    x
+      .toLowerCase()
+      .replace(/\([^)]*\)/g, ' ')
+      .replace(/\bv\d+\b/g, ' ')
+      .replace(/\s+/g, ' ')
+      .replace(/^[\s:,.\-–—]+|[\s:,.\-–—]+$/g, '');
+  const whole = norm(title);
+  if (/^Tiny HQ$/i.test(from.trim())) return whole;
+  const head = norm(title.split(':')[0] ?? '');
+  return head.length >= 12 ? head : whole;
+}
+
+// The report a new one replaces: the same sender's report on the same topic from the last 14 days.
+export const SAME_TOPIC_DAYS = 14;
+export function sameTopic(list: Report[], title: string, from: string, now = Date.now()): Report | undefined {
+  const t = topicOf(title, from);
+  const who = from.trim().toLowerCase();
+  return list
+    .filter((r) => r.from.trim().toLowerCase() === who && now - r.at < SAME_TOPIC_DAYS * 86_400_000 && topicOf(r.title, r.from) === t)
+    .sort((a, b) => b.at - a.at)[0];
+}
+
+// The text a report had before it was replaced, kept in Tiny HQ (never on the desk) in case.
+function keepOld(dataDir: string, file: string, id: string, now: number): void {
+  try {
+    const dir = join(deskDir(dataDir), 'replaced');
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    renameSync(file, join(dir, `${id}-${now}${file.slice(file.lastIndexOf('.'))}`));
+  } catch {}
+}
+
 // `html` true: the report is a whole page a room made itself (charts and all), shown sandboxed.
-export function fileReport(dataDir: string, title: string, markdown: string, from: string, now = Date.now(), id = Math.random().toString(36).slice(2, 10).padEnd(8, '0'), folder?: string, html = false): Report {
+// A report on the same topic as one the same sender filed in the last 14 days (or the one named by
+// `replace`) takes that report's place: same id, marked unread again, the old text kept in Tiny HQ.
+export function fileReport(dataDir: string, title: string, markdown: string, from: string, now = Date.now(), id = Math.random().toString(36).slice(2, 10).padEnd(8, '0'), folder?: string, html = false, replace?: string): Report & { replaced?: boolean } {
   const ext = html ? 'html' : 'md';
   const t = oneLine(title, 140);
   if (!t) throw new Error('a report needs a title');
   if (!markdown.trim()) throw new Error('the report is empty');
-  if (markdown.length > 400_000) throw new Error('the report is too long (400 KB at most)');
+  if (markdown.replace(PICTURE_DATA, '').length > 400_000) throw new Error('the report is too long (400 KB of text at most)');
+  if (markdown.length > 15_000_000) throw new Error('the pictures are too big (15 MB at most in one report)');
   const who = oneLine(from, 60) || 'the office';
   const root = deskRoot(dataDir);
-  const r: Report = { id, title: t, from: who, at: now };
+  const index = loadIndex(dataDir);
+  const old = replace ? index.find((x) => x.id === replace) : sameTopic(index, t, who, now);
+  if (replace && !old) throw new Error(`no report ${replace} on the desk to update`);
+  if (old) {
+    id = old.id;
+    if (old.path) keepOld(dataDir, join(root, old.path), id, now);
+    const flat = flatFile(dataDir, id);
+    if (flat) keepOld(dataDir, flat, id, now);
+  }
+  const r: Report & { replaced?: boolean } = { id, title: t, from: who, at: now, ...(old ? { replaced: true } : {}) };
   try {
     if (!existsSync(dirname(root))) throw new Error('the synced drive is not there');
-    const path = placeFor(root, folder?.trim() || folderFor(t, who), t, now, id, ext);
+    const keepFolder = old?.path ? folderOf(old.path) : undefined;
+    const path = placeFor(root, folder?.trim() || keepFolder || folderFor(t, who), t, now, id, ext);
     mkdirSync(dirname(join(root, path)), { recursive: true, mode: 0o700 });
     writeFileSync(join(root, path), markdown, { mode: 0o600 });
     r.path = path;
@@ -220,7 +274,8 @@ export function fileReport(dataDir: string, title: string, markdown: string, fro
     mkdirSync(deskDir(dataDir), { recursive: true, mode: 0o700 });
     writeFileSync(join(deskDir(dataDir), `${id}.${ext}`), markdown, { mode: 0o600 });
   }
-  saveIndex(dataDir, [r, ...loadIndex(dataDir).filter((x) => x.id !== id)].slice(0, 2000));
+  const { replaced: _, ...entry } = r;
+  saveIndex(dataDir, [entry, ...loadIndex(dataDir).filter((x) => x.id !== id)].slice(0, 2000));
   return r;
 }
 
@@ -331,65 +386,113 @@ export function linkValid(secret: string, id: string, e: string | null, k: strin
   return timingSafeEqual(Buffer.from(k), Buffer.from(sign(secret, id, exp)));
 }
 
-// The office's one report template: light and dark, readable on the phone, prints cleanly. Nothing
-// loads from outside: the page's rules allow only its own styles.
+// Tiny HQ's one report template, laid out like a magazine page (reports should be fun
+// to read, not admin docs): a big serif headline, the opening paragraph as a lede, pictures
+// wide with their captions, key numbers as big stat cards, each folder its own colour. Light and
+// dark, readable on the phone, prints cleanly. Nothing loads from outside: only its own styles and
+// pictures carried in the report.
+const ACCENTS = [
+  ['#c2410c', '#fb923c'], // ember
+  ['#0f766e', '#2dd4bf'], // teal
+  ['#4338ca', '#a5b4fc'], // indigo
+  ['#be185d', '#f472b6'], // magenta
+  ['#a16207', '#facc15'], // amber
+  ['#1d4ed8', '#60a5fa'], // blue
+  ['#15803d', '#4ade80'], // green
+];
+export function accentFor(folder: string): [string, string] {
+  let h = 0;
+  for (const c of folder.split('/')[0] ?? '') h = (h * 31 + c.charCodeAt(0)) >>> 0;
+  return ACCENTS[h % ACCENTS.length] as [string, string];
+}
+
 function pageFor(r: DeskEntry, body: string): string {
-  const when = new Date(r.at).toLocaleString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
-  const meta = [r.folder, r.from ? `from ${r.from}` : '', when].filter(Boolean).map(esc).join(' · ');
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta name="referrer" content="no-referrer"><title>${esc(r.title)}</title><style>${PAGE_CSS}</style></head><body><main><header><p class="kicker">On your desk</p><h1 class="title">${esc(r.title)}</h1><p class="meta">${meta}</p></header><article>${body}</article></main></body></html>`;
+  const when = new Date(r.at).toLocaleString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' });
+  const [light, dark] = accentFor(r.folder || r.from || 'desk');
+  // The opening paragraph reads as the lede; a picture before the first section is the hero.
+  let html = body.replace(/^((?:(?!<p>)[\s\S])*?)<p>/, (m, pre: string) => (/<h2|<table|<ul|<ol/.test(pre) ? m : `${pre}<p class="lede">`));
+  const firstFig = html.indexOf('<figure');
+  const firstH2 = html.indexOf('<h2');
+  if (firstFig >= 0 && (firstH2 < 0 || firstFig < firstH2)) html = html.slice(0, firstFig) + '<figure class="hero"' + html.slice(firstFig + 7);
+  const kicker = r.folder ? esc(r.folder.split('/').pop()!) : 'Your desk';
+  const byline = [r.from ? `By ${esc(r.from)}` : '', esc(when)].filter(Boolean).join('<span class="dot">·</span>');
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta name="referrer" content="no-referrer"><title>${esc(r.title)}</title><style>:root{--accent:${light};--accent-d:${dark}}${PAGE_CSS}</style></head><body><main><header><p class="kicker"><span>${kicker}</span></p><h1 class="title">${esc(r.title)}</h1><p class="byline">${byline}</p></header><article>${html}</article><footer>Your desk</footer></main></body></html>`;
 }
 
 const PAGE_CSS = `
-:root{--bg:#f6f4ef;--paper:#fffdf8;--ink:#1f2328;--soft:#5d636b;--line:#e3ded3;--accent:#2f6f5e;--accent-soft:#e3efe9;--code:#f1ede4;--bar:#2f6f5e;color-scheme:light}
-@media (prefers-color-scheme:dark){:root{--bg:#15171a;--paper:#1c1f23;--ink:#e8e6e1;--soft:#9aa0a6;--line:#2e3238;--accent:#7cc4ad;--accent-soft:#1f302b;--code:#262a2f;--bar:#5fae95;color-scheme:dark}}
+:root{--bg:#f7f3ea;--paper:#fffdf7;--ink:#1b1d21;--soft:#5f646c;--line:#e6dfd0;--code:#efe9dc;--a:var(--accent);--wash:color-mix(in srgb,var(--a) 10%,var(--paper));color-scheme:light}
+@media (prefers-color-scheme:dark){:root{--bg:#121317;--paper:#1a1c21;--ink:#ecebe7;--soft:#a0a4ab;--line:#2c2f36;--code:#24272d;--a:var(--accent-d);color-scheme:dark}}
 *{box-sizing:border-box}
-body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;-webkit-text-size-adjust:100%}
-main{max-width:820px;margin:0 auto;padding:max(28px,env(safe-area-inset-top)) 20px 64px}
-header{padding:28px 32px 22px;background:var(--paper);border:1px solid var(--line);border-radius:16px 16px 0 0;border-bottom:3px solid var(--accent)}
-.kicker{margin:0 0 6px;font-size:12px;letter-spacing:.12em;text-transform:uppercase;color:var(--accent);font-weight:600}
-h1.title{margin:0;font-size:clamp(24px,4.5vw,34px);line-height:1.2;letter-spacing:-.01em}
-.meta{margin:10px 0 0;color:var(--soft);font-size:14px}
-article{background:var(--paper);border:1px solid var(--line);border-top:0;border-radius:0 0 16px 16px;padding:8px 32px 32px;overflow-wrap:anywhere}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.65 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;-webkit-text-size-adjust:100%}
+main{max-width:1060px;margin:0 auto;padding:max(40px,env(safe-area-inset-top)) 24px 72px}
+header{max-width:760px;margin:0 auto 8px;padding:24px 0 30px}
+.kicker{margin:0 0 18px}
+.kicker span{display:inline-block;background:var(--a);color:#fff;font-size:12px;font-weight:700;letter-spacing:.14em;text-transform:uppercase;padding:6px 12px;border-radius:999px}
+@media (prefers-color-scheme:dark){.kicker span{color:#111}}
+h1.title{margin:0;font-family:ui-serif,"New York","Iowan Old Style",Georgia,serif;font-weight:700;font-size:clamp(34px,6vw,58px);line-height:1.06;letter-spacing:-.02em}
+.byline{margin:18px 0 0;color:var(--soft);font-size:14.5px}
+.byline .dot{margin:0 8px;color:var(--a)}
+article{overflow-wrap:anywhere}
+article>*{max-width:760px;margin-left:auto;margin-right:auto}
 article>h1:first-child{display:none}
-h1,h2,h3,h4{line-height:1.25;letter-spacing:-.005em}
-article h1{font-size:26px;margin:32px 0 10px}
-article h2{font-size:21px;margin:34px 0 10px;padding-bottom:6px;border-bottom:1px solid var(--line)}
-article h3{font-size:17px;margin:26px 0 8px;color:var(--accent)}
-article h4{font-size:15px;margin:20px 0 6px;color:var(--soft);text-transform:uppercase;letter-spacing:.06em}
-p,ul,ol{margin:12px 0}
-li{margin:4px 0}
-li::marker{color:var(--accent)}
-strong{font-weight:650}
-a{color:var(--accent);text-underline-offset:2px}
-hr{border:0;border-top:1px solid var(--line);margin:28px 0}
-code{font:13.5px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;background:var(--code);padding:1px 5px;border-radius:5px}
-pre{background:var(--code);padding:14px 16px;border-radius:10px;overflow-x:auto}
+.lede{font-size:clamp(19px,2.4vw,23px);line-height:1.5;color:var(--ink);margin-top:6px;margin-bottom:28px}
+.lede::first-letter{float:left;font-family:ui-serif,"New York",Georgia,serif;font-size:3.3em;line-height:.85;padding:6px 10px 0 0;color:var(--a);font-weight:700}
+h1,h2,h3,h4{line-height:1.2}
+article h1,article h2{font-family:ui-serif,"New York","Iowan Old Style",Georgia,serif;font-weight:700;letter-spacing:-.01em}
+article h1{font-size:32px;margin:48px auto 12px}
+article h2{font-size:clamp(25px,3.4vw,32px);margin:56px auto 14px}
+article h2::before{content:"";display:block;width:44px;height:5px;border-radius:3px;background:var(--a);margin-bottom:16px}
+article h3{font-size:19px;margin:30px auto 8px;color:var(--a)}
+article h4{font-size:13px;margin:24px auto 6px;color:var(--soft);text-transform:uppercase;letter-spacing:.1em}
+p,ul,ol{margin-top:14px;margin-bottom:14px}
+ul,ol{padding-left:1.3em}
+li{margin:6px 0}
+li::marker{color:var(--a)}
+strong{font-weight:680}
+a{color:var(--a);text-underline-offset:3px}
+hr{border:0;height:1px;background:var(--line);margin:44px auto}
+code{font:14px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;background:var(--code);padding:1px 6px;border-radius:6px}
+pre{background:var(--code);padding:16px 18px;border-radius:12px;overflow-x:auto}
 pre code{padding:0;background:none}
-blockquote{margin:18px 0;padding:12px 16px;background:var(--accent-soft);border-left:4px solid var(--accent);border-radius:0 10px 10px 0}
-.table{overflow-x:auto;margin:16px 0;border:1px solid var(--line);border-radius:10px}
+blockquote{margin:30px auto;padding:6px 0 6px 22px;border-left:5px solid var(--a);font-family:ui-serif,"New York",Georgia,serif;font-size:clamp(20px,2.6vw,25px);line-height:1.4}
+figure{margin:40px auto}
+article>figure{max-width:1010px}
+figure img{display:block;width:100%;height:auto;border-radius:16px;background:var(--code);box-shadow:0 1px 2px rgba(0,0,0,.08),0 12px 40px -12px rgba(0,0,0,.28)}
+figcaption{max-width:760px;margin:14px auto 0;padding-left:14px;border-left:3px solid var(--a);color:var(--soft);font-size:15px;line-height:1.5}
+figcaption b{color:var(--ink)}
+figure.hero{margin-top:8px;max-width:1060px}
+.gallery{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:22px;max-width:1010px;margin:40px auto}
+.gallery figure{margin:0}
+.gallery figcaption{margin-left:0}
+.missing{max-width:760px;padding:14px 18px;border:2px dashed var(--line);border-radius:14px;color:var(--soft);font-size:14.5px}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:14px;max-width:1010px;margin:34px auto}
+.stat{background:var(--paper);border:1px solid var(--line);border-top:5px solid var(--a);border-radius:14px;padding:18px 20px}
+.stat .sv{font-family:ui-serif,"New York",Georgia,serif;font-size:clamp(30px,4vw,42px);font-weight:700;line-height:1.05;color:var(--a);font-variant-numeric:tabular-nums}
+.stat .sl{margin-top:8px;font-size:14px;color:var(--soft);line-height:1.35}
+.table{overflow-x:auto;margin:26px auto;border-radius:14px;background:var(--paper);border:1px solid var(--line)}
 table{border-collapse:collapse;width:100%;font-size:15px}
-th{text-align:left;font-size:12px;letter-spacing:.06em;text-transform:uppercase;color:var(--soft);background:var(--code);font-weight:600}
-th,td{padding:9px 14px;border-bottom:1px solid var(--line);vertical-align:top}
+th{text-align:left;font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:var(--soft);font-weight:700;border-bottom:2px solid var(--a)}
+th,td{padding:11px 16px;border-bottom:1px solid var(--line);vertical-align:top;overflow-wrap:break-word}
 tr:last-child td{border-bottom:0}
 td.num,th.num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
-td.num{font-weight:600}
-.bars{margin:18px 0;display:grid;gap:8px}
-.bar{display:grid;grid-template-columns:minmax(80px,32%) 1fr auto;gap:12px;align-items:center;font-size:14.5px}
-.bar .track{height:14px;background:var(--code);border-radius:7px;overflow:hidden}
-.bar .fill{display:block;height:100%;background:var(--bar);border-radius:7px}
-.bar .val{font-variant-numeric:tabular-nums;font-weight:600;min-width:3ch;text-align:right}
-.tiles{display:grid;gap:12px;margin:22px 0}
-.tile{display:flex;gap:16px;align-items:center;padding:16px 18px;border-radius:14px;border:1px solid var(--line);background:var(--accent-soft)}
+td.num{font-weight:650}
+.bars{margin:26px auto;display:grid;gap:10px}
+.bar{display:grid;grid-template-columns:minmax(80px,32%) 1fr auto;gap:12px;align-items:center;font-size:15px}
+.bar .track{height:16px;background:var(--code);border-radius:8px;overflow:hidden}
+.bar .fill{display:block;height:100%;background:var(--a);border-radius:8px}
+.bar .val{font-variant-numeric:tabular-nums;font-weight:650;min-width:3ch;text-align:right}
+.tiles{display:grid;gap:12px;margin:26px auto}
+.tile{display:flex;gap:16px;align-items:center;padding:18px 20px;border-radius:16px;border:1px solid var(--line);background:var(--wash)}
 .tile:nth-child(2){background:color-mix(in srgb,#3b82f6 14%,var(--paper))}
 .tile:nth-child(3){background:color-mix(in srgb,#f97316 14%,var(--paper))}
 .tile .ti{font-size:34px;line-height:1}
 .tile .tl{font-size:12px;letter-spacing:.1em;text-transform:uppercase;color:var(--soft);font-weight:700}
 .tile .tt{font-size:18px;font-weight:600;line-height:1.35}
-details{margin:22px 0;border:1px solid var(--line);border-radius:12px;padding:4px 16px}
-summary{cursor:pointer;padding:10px 0;font-weight:600;color:var(--accent)}
-details h3{margin-top:16px}
-@media (max-width:560px){main{padding:12px 10px 40px}header{padding:20px 18px 16px}article{padding:4px 18px 24px}.bar{grid-template-columns:1fr auto}.bar .track{grid-column:1/-1;order:3}}
-@media print{body{background:#fff}main{max-width:none;padding:0}header,article{border:0}}
+details{margin:28px auto;border:1px solid var(--line);border-radius:14px;padding:4px 18px;background:var(--paper)}
+summary{cursor:pointer;padding:12px 0;font-weight:650;color:var(--a)}
+footer{max-width:760px;margin:72px auto 0;padding-top:18px;border-top:1px solid var(--line);color:var(--soft);font-size:12px;letter-spacing:.14em;text-transform:uppercase}
+@media (max-width:600px){body{font-size:16.5px}main{padding:18px 16px 48px}header{padding:10px 0 18px}figure img{border-radius:12px}figure{margin:28px auto}.stats{grid-template-columns:1fr 1fr;gap:10px}.stat{padding:14px}.bar{grid-template-columns:1fr auto}.bar .track{grid-column:1/-1;order:3}}
+@media print{body{background:#fff}main{max-width:none;padding:0}figure img{box-shadow:none}}
 `;
 
 // Asked on every status poll, so it reads the index and checks only the unread files, rather than
@@ -397,6 +500,49 @@ details h3{margin-top:16px}
 export function unreadCount(dataDir: string): number {
   const root = deskRoot(dataDir);
   return loadIndex(dataDir).filter((r) => !r.read && (r.path ? existsSync(join(root, r.path)) : flatFile(dataDir, r.id))).length;
+}
+
+// ---- Pictures in a Markdown report (reports fun to read, not admin docs) ----
+
+// A picture already in the report: a data URI of an image, nothing else.
+const PICTURE_DATA = /data:image\/(?:png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+/g;
+const PICTURE_LINE = /^\s*!\[([^\]]*)\]\(([^)\s]+)\)\s*$/;
+
+// `desk add` puts each picture a report names (`![caption](shot.png)`, a path from the report's own
+// folder, absolute or ~/) into the report itself, made a sensible size, so the page needs nothing
+// from outside and the file on Drive is whole. A picture that isn't there stops the filing: the room
+// fixes the path rather than the owner getting a page with a hole in it.
+export function inlinePictures(md: string, baseDir: string): string {
+  const missing: string[] = [];
+  const out = md.replace(/!\[([^\]]*)\]\(([^)\s]+)\)/g, (m, cap: string, src: string) => {
+    if (/^(data:|https?:)/i.test(src)) return m;
+    const path = src.startsWith('~/') ? join(process.env.HOME ?? '', src.slice(2)) : isAbsolute(src) ? src : resolve(baseDir, src);
+    if (!existsSync(path) || !statSync(path).isFile()) {
+      missing.push(src);
+      return m;
+    }
+    return `![${cap}](${pictureData(path)})`;
+  });
+  if (missing.length) throw new Error(`picture${missing.length === 1 ? '' : 's'} not found: ${missing.join(', ')} (paths are from the report's own folder)`);
+  return out;
+}
+
+// One picture as a data URI: small PNGs and GIFs as they are, anything else made a JPEG at most
+// 1800 px on its long side (sips, on every Mac).
+function pictureData(path: string): string {
+  const ext = extname(path).toLowerCase();
+  const size = statSync(path).size;
+  if ((ext === '.png' || ext === '.gif') && size < 700_000) return `data:image/${ext.slice(1)};base64,${readFileSync(path).toString('base64')}`;
+  const out = join(tmpdir(), `desk-pic-${process.pid}-${Math.random().toString(36).slice(2)}.jpg`);
+  try {
+    execFileSync('sips', ['-s', 'format', 'jpeg', '-s', 'formatOptions', '82', '-Z', '1800', path, '--out', out], { stdio: 'ignore' });
+    return `data:image/jpeg;base64,${readFileSync(out).toString('base64')}`;
+  } catch {
+    if (['.jpg', '.jpeg', '.png', '.webp', '.gif'].includes(ext)) return `data:image/${ext === '.jpg' ? 'jpeg' : ext.slice(1)};base64,${readFileSync(path).toString('base64')}`;
+    throw new Error(`could not read the picture ${basename(path)}`);
+  } finally {
+    rmSync(out, { force: true });
+  }
 }
 
 // ---- Markdown to HTML: headings, paragraphs, lists, tables, quotes, code, bold, italics, links ----
@@ -446,6 +592,30 @@ export function renderMarkdown(md: string): string {
       }
       i++;
       out.push(`<div class="tiles">${tiles.join('')}</div>`);
+      continue;
+    }
+    if (/^```stats\s*$/.test(l)) {
+      // Big number cards from lines "value | what it is": the figures that matter, at a glance.
+      const stats: string[] = [];
+      for (i++; i < lines.length && !/^```/.test(lines[i]!); i++) {
+        const [value, ...label] = lines[i]!.split('|').map((c) => c.trim());
+        if (value) stats.push(`<div class="stat"><div class="sv">${inline(value)}</div><div class="sl">${inline(label.join(' | '))}</div></div>`);
+      }
+      i++;
+      out.push(`<div class="stats">${stats.join('')}</div>`);
+      continue;
+    }
+    if (PICTURE_LINE.test(l)) {
+      // Pictures, each with its caption (the text in the brackets); side by side when they come together.
+      const figs: string[] = [];
+      for (; i < lines.length && PICTURE_LINE.test(lines[i]!); i++) {
+        const m = PICTURE_LINE.exec(lines[i]!);
+        if (!m) continue;
+        const [, cap, src] = m;
+        const ok = /^data:image\/(?:png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+$/.test(src!);
+        figs.push(ok ? `<figure><img src="${src}" alt="${esc(cap!)}" loading="lazy">${cap!.trim() ? `<figcaption>${inline(cap!)}</figcaption>` : ''}</figure>` : `<p class="missing">🖼 Picture not attached: ${esc(cap || src!)}</p>`);
+      }
+      out.push(figs.length > 1 ? `<div class="gallery">${figs.join('')}</div>` : figs[0]!);
       continue;
     }
     const fold = /^```fold\s+(.*)$/.exec(l);
@@ -503,7 +673,7 @@ export function renderMarkdown(md: string): string {
       continue;
     }
     const para: string[] = [];
-    for (; i < lines.length && lines[i]!.trim() && !/^(#{1,4}\s|```|>|\s*([-*+]|\d+[.)])\s+)/.test(lines[i]!) && !isRow(lines[i]!); i++) para.push(lines[i]!);
+    for (; i < lines.length && lines[i]!.trim() && !/^(#{1,4}\s|```|>|\s*([-*+]|\d+[.)])\s+)/.test(lines[i]!) && !PICTURE_LINE.test(lines[i]!) && !isRow(lines[i]!); i++) para.push(lines[i]!);
     if (!para.length) para.push(lines[i++]!); // a stray table row: show it as text
     out.push(`<p>${inline(para.join(' '))}</p>`);
   }

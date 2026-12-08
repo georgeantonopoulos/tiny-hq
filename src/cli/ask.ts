@@ -5,13 +5,17 @@
 //   ask "<which post and why>" --why post --tried "..." --delete <post URL>   (deleting one post: a few clicks on exactly that page)
 //     reason: post | pay | irreversible | choice | permission | hands | camera | password (src/team/only-owner.ts); anything else is refused
 //   ask "<question>" --why choice --tried "..." --choices "<option>" "<option>" [...]   (2 to 6: the owner picks one)
+//   ask "Merge <owner/repo#N>? ..." ... --codex "<id>: <answer>; ..."   (a merge button: Codex reviewed the newest commit, each open Codex comment answered)
+//     and --look <picture> (up to 4, repeat the flag) showing what changes, or --no-look "<why nothing a person sees changes>"
+//   --look <picture> works on any button: its still shows on the button
 //   ask --room "<room folder>" "<question>" --choices ...   (The manager: the button goes over that room's
 //                                 head, and the owner's pick still comes back to your own chat)
 //   ask list
 //   ask cancel <id>               (one question by its id, from ask list; --room <folder> cancel: the manager's own question over that room)
 
 import { normTarget } from '../team/posts.ts';
-import { makeStill } from '../team/stills.ts';
+import { lookRefusal, makeStill } from '../team/stills.ts';
+import { LOOK_MAX } from '../team/asks.ts';
 import { execFileSync } from 'node:child_process';
 // @ts-expect-error a plain-JS hook module, no type declarations
 import { versionOf } from '../../hooks/public-post-guard.mjs';
@@ -36,7 +40,8 @@ import { floorPath, loadSeats } from '../office/seats.ts';
 import { roomOfFolder, roomOfSession } from '../office/room-of-folder.ts';
 import { checkOnlyOwner, takeOnlyOwner } from '../team/only-owner.ts';
 import { heldLine, waitsForList } from '../team/ask-list.ts';
-import { addAsk, afterCancel, type Ask, asksPath, loadAsks, MAX_OPTIONS, roomsOwnQuestion, updateAsks, validOptions } from '../team/asks.ts';
+import { type CodexFacts, codexLine, codexRefusal, mergeAsked, mergePrs, readCodexFacts } from '../team/codex-check.ts';
+import { addAsk, afterCancel, type Ask, asksPath, loadAsks, MAX_OPTIONS, roomIsFull, roomsOwnQuestion, updateAsks, validOptions } from '../team/asks.ts';
 
 const path = asksPath(MANAGER_NOTES_DIR);
 // --why / --tried can go anywhere on the line.
@@ -50,8 +55,17 @@ let changes: string | undefined;
 let proven: string | undefined;
 let mediaFile: string | undefined; // --media <file>: the one file a post carries
 let deletePage: string | undefined; // --delete <post URL>: the owner's Approve lets the room delete that one post
+let codexAnswers: string | undefined; // --codex "<id>: <answer>; ...": an answer per open Codex comment on a merge button
 let urgent: string | undefined; // --urgent "<why it can't wait>": shown at once, not at the owner's 09:00 / 17:00 list
-for (const [flag, set] of [['--text', (v: string) => (postText = v)], ['--target', (v: string) => (postTarget = v)], ['--changes', (v: string) => (changes = v)], ['--proven', (v: string) => (proven = v)], ['--media', (v: string) => (mediaFile = v)], ['--delete', (v: string) => (deletePage = v)], ['--urgent', (v: string) => (urgent = v)]] as const) {
+// --look <picture>, repeatable: what the change looks like, on the button, so a change a person
+// will see is shown to the owner before they are asked to merge it.
+const lookFiles: string[] = [];
+for (let i = args.indexOf('--look'); i >= 0; i = args.indexOf('--look')) {
+  lookFiles.push(args[i + 1] ?? '');
+  args = [...args.slice(0, i), ...args.slice(i + 2)];
+}
+let noLook: string | undefined; // --no-look "<why>": a merge button with nothing to look at says why
+for (const [flag, set] of [['--no-look', (v: string) => (noLook = v)], ['--text', (v: string) => (postText = v)], ['--target', (v: string) => (postTarget = v)], ['--changes', (v: string) => (changes = v)], ['--proven', (v: string) => (proven = v)], ['--media', (v: string) => (mediaFile = v)], ['--delete', (v: string) => (deletePage = v)], ['--urgent', (v: string) => (urgent = v)], ['--codex', (v: string) => (codexAnswers = v)]] as const) {
   const i = args.indexOf(flag);
   if (i >= 0) {
     set(args[i + 1] ?? '');
@@ -145,6 +159,41 @@ if (args[0] === 'list') {
     console.error(`No button for the owner.\n${refused}`);
     process.exit(2);
   }
+  // A merge button waits for Codex's review of the newest commit, each open comment answered
+  // (src/team/codex-check.ts). The answers go on the button for the owner.
+  let codexNote: string | undefined;
+  const asked = [question, ...(choices ?? [])].join(' | ');
+  if (proofArgs.why?.trim().toLowerCase() !== 'post' && mergeAsked(asked)) {
+    const noPics = lookRefusal(lookFiles, noLook);
+    if (noPics) {
+      console.error(`No button for the owner.\n${noPics}`);
+      process.exit(2);
+    }
+    const prs = mergePrs(asked);
+    if (!prs.length) {
+      console.error('No button for the owner: name the pull request as owner/repo#N (e.g. "Merge octo/app#80?"), so Tiny HQ can check Codex\'s review of it.');
+      process.exit(2);
+    }
+    const notes: string[] = [];
+    for (const pr of prs) {
+      let facts: CodexFacts | undefined;
+      try {
+        facts = readCodexFacts(pr.repo, pr.n);
+      } catch (e) {
+        console.error(`No button for the owner: GitHub couldn't be read to check Codex's review of ${pr.repo}#${pr.n} (${String((e as Error).message).split('\n')[0]}). Try again shortly.`);
+        process.exit(2);
+      }
+      if (!facts) continue; // an issue, not a pull request
+      const no = codexRefusal(facts, codexAnswers);
+      if (no) {
+        console.error(`No button for the owner (${pr.repo}#${pr.n}).\n${no}`);
+        process.exit(2);
+      }
+      const line = codexLine(facts, codexAnswers);
+      if (line) notes.push(prs.length > 1 ? `#${pr.n}: ${line}` : line);
+    }
+    if (notes.length) codexNote = notes.join(' | ');
+  }
   const why = proofArgs.why!.trim().toLowerCase();
   // Deleting one post (the post guard refuses every click on a social site without a pass): the button
   // reads "delete the post at <page>"; Approve lets a few clicks through in a tab on exactly that page,
@@ -190,6 +239,20 @@ if (args[0] === 'list') {
     // A still frame on the button, so the owner sees which picture or video it is.
     stillMade = !!makeStill(resolve(process.cwd(), mediaFile), media.sha256, DATA_DIR);
   }
+  // The pictures a button carries (--look): each one's still goes on the button.
+  if (lookFiles.length > LOOK_MAX || lookFiles.some((f) => !f.trim())) {
+    console.error(lookRefusal(lookFiles, noLook) ?? '--look needs the path of a picture after it.');
+    process.exit(2);
+  }
+  const look: { name: string; sha256: string; bytes: number }[] = [];
+  for (const f of lookFiles) {
+    const m = mediaOf(resolve(process.cwd(), f));
+    if (!m || !makeStill(resolve(process.cwd(), f), m.sha256, DATA_DIR, undefined, 1600)) {
+      console.error(`--look ${f}: no picture could be made of it. Give the path of a picture (png, jpg) or a video of the change.`);
+      process.exit(2);
+    }
+    look.push(m);
+  }
   // A deploy Approve is for one exact version: the text names the
   // project and the commit, the folder must be at that commit with everything committed, and the
   // button says what changes, what was proven on which device, and lists the commits since the last
@@ -214,10 +277,19 @@ if (args[0] === 'list') {
     console.error('--urgent needs the reason it can\'t wait for the owner\'s 09:00 / 17:00 list: --urgent "<why it can\'t wait>".');
     process.exit(2);
   }
+  {
+    const open = loadAsks(path);
+    if (roomIsFull(open, room, question)) {
+      const up = open.filter((a) => a.folder === room);
+      console.error(`This room already has ${up.length} buttons up for the owner (the most it may have). Nothing was added and none was taken down. Wait for their answers, or take one down with \`ask cancel <id>\`:`);
+      for (const a of up) console.error(`  ${a.id}  ${a.question.slice(0, 100)}`);
+      process.exit(2);
+    }
+  }
   let filed: Ask | undefined;
   // Claude Code tells its shell which session this is: the answer goes back to exactly this one.
   updateAsks(path, (all) => {
-    const next = addAsk(all, room, question, Date.now(), undefined, me, undefined, choices, askedFor, undefined, { why, tried: proofArgs.tried!, ...(urgent ? { urgent } : {}), ...(why === 'post' ? { post: postText, target: normTarget(postTarget), ...(media ? { media } : {}), ...(deploy ? { deploy } : {}) } : {}) }, folder);
+    const next = addAsk(all, room, question, Date.now(), undefined, me, undefined, choices, askedFor, undefined, { why, tried: codexNote ? `${proofArgs.tried!.slice(0, 400)} | ${codexNote}` : proofArgs.tried!.slice(0, 400), ...(urgent ? { urgent } : {}), ...(look.length ? { look } : {}), ...(noLook?.trim() && !look.length ? { noLook: noLook.trim() } : {}), ...(why === 'post' ? { post: postText, target: normTarget(postTarget), ...(media ? { media } : {}), ...(deploy ? { deploy } : {}) } : {}) }, folder);
     filed = next.find((a) => a.folder === room && a.question === question.replace(/[\x00-\x1f\x7f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 200));
     return next;
   });
@@ -230,5 +302,6 @@ if (args[0] === 'list') {
       ? `The owner now sees a question mark over your head; tapping it shows your question with ${choices.length} buttons: ${choices.map((c) => `"${c}"`).join(', ')}. Their pick will arrive in this chat as "The owner chose: ..."; stop here and wait for it.`
       : 'The owner now sees a question mark over your head; tapping it shows your question with Approve / No. Their answer will arrive in this chat as a message from them; stop here and wait for it.',
   );
+  if (look.length) console.log(`The button shows ${look.length === 1 ? 'your picture' : `your ${look.length} pictures`} (${look.map((l) => l.name).join(', ')}), so the owner sees the change before they pick.`);
   if (media) console.log(stillMade ? `The button shows a still frame of ${media.name}, so the owner sees which file goes up with the text.` : `No still frame could be made of ${media.name}: the button names the file only. If it is a picture or video, check the path.`);
 }

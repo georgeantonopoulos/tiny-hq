@@ -23,12 +23,16 @@ It runs on your Mac, on your own Claude Code plan. There is no server of ours, n
 
 - **A room per project,** found from your Claude Code history and your project folders. Bigger rooms for busier projects. A room keeps its spot until you send it to the archive cupboard; new projects only take free spots.
 - **A manager** who hands work to the right room, writes a brief for every job, nudges rooms that go quiet, and reports back in a speech bubble.
-- **Jobs that get finished.** Each job has a "done when" line; the office keeps it moving until it's true, and holds it when it's waiting on someone else.
+- **Jobs that get finished.** Each job has a "done when" line and can carry a checklist; Tiny HQ keeps it moving until it's true, holds it when it's waiting on someone else, and stops nudging (and tells your manager) when two nudges in a row changed nothing.
+- **Work checked against what you asked.** When a room stops after changing something, a separate read-only Claude compares the result with your own words in that room and names anything missing.
 - **Question buttons, not chat.** Every question for you is an Approve / No (or a short list of choices) over someone's head, and it must say why only you can answer and what was already tried.
 - **Your desk,** where reports you asked for wait as readable pages.
-- **Room goals.** Give a room a goal on the whiteboard and it takes small, private steps toward it on its own, on a branch, stopping before anything that needs you.
-- **A terminal for every room** in the page, so you can step into any session.
-- **Nothing runs the Mac hot unnoticed.** A simulator left booted for 3 hours is shut down (never while you're using it), and any other program using most of a CPU core for an hour is put to you on a button; the office never stops those itself.
+- **Room goals.** Give a room a goal on the whiteboard; your manager proposes tasks for it, and each starts only when you click Go. Goals never spend usage on their own.
+- **A terminal for every room** in the page, so you can step into any session. Copying gives exactly what you selected, and a strip down the right edge scrolls long chats.
+- **A floor with some life in it:** rooms get their own look from their project, a small helper walks between rooms, idle people play table tennis, and quick links sit in a dock at the bottom. Room looks spend a few tokens, so they come with the happenings extra; the rest costs none.
+- **Your 5-hour allowance doesn't run dry.** With a usage meter set up, Tiny HQ paces working rooms when your Claude 5-hour window is on course to run out, pausing a few and starting them again after it resets (`manager/guard` shows what it read and who is paused).
+- **A sign-in reminder** two days before Claude Code's login runs out, so sessions don't all stop at once.
+- **Nothing runs the Mac hot unnoticed.** A simulator left booted for 3 hours is shut down (never while you're using it), test servers a finished session left running are stopped after an hour idle, and any other program using most of a CPU core for an hour is put to you on a button; Tiny HQ never stops those itself.
 - **Optional extras:** a GitHub keeper that watches your repos for other people's pull requests, issues and comments; a coffee room where rooms post what they ran into, on a board every room reads when it starts (no tokens); little office happenings; a disk tidy that, when your disk runs low, clears idle build folders you can rebuild (`tiny-hq disk-tidy` shows what it would clear); phone access over your own Tailscale network.
 
 ## Safe by default
@@ -77,8 +81,7 @@ Everything lives in `~/.tiny-hq/config.json` (setup writes it; you can edit it t
 
 - `pinnedProjects`, `archivedProjects`, `hiddenProjects`, `extraProjects`: which folders get rooms.
 - `briefingTime`: when the manager does the daily brief (`"08:30"` by default).
-- `goalRooms`: how many rooms may work on their goals at once (default 1, 0 turns it off).
-- `usageCommand`: optional. A command that prints your Claude usage as JSON; with it, goal work follows how much of your 5-hour and weekly allowance is left instead of `goalRooms`.
+- `usageCommand`: optional. A command that prints your Claude usage as JSON; with it, the top bar shows your 5-hour and weekly allowance and the 5-hour guard paces rooms.
 
 Your own extra rules for the manager go in `~/.tiny-hq/manager-rules.md`.
 

@@ -8,6 +8,7 @@ export interface Meter {
   week?: { used: number; resetsAt?: number };
   at: number;
   stale: boolean;
+  guard?: string; // what the 5-hour guard is doing, when it holds rooms back
 }
 
 const NAMES = { claude: 'Claude', codex: 'Codex' } as const;
@@ -59,6 +60,7 @@ export function renderUsage(el: HTMLElement, meters: Meter[] | undefined): void 
       const name = document.createElement('strong');
       name.textContent = NAMES[m.provider];
       row.append(name, gauge('5h', m.fiveHour), gauge('week', m.week));
+      if (m.guard) row.append(Object.assign(document.createElement('small'), { className: 'guard', textContent: m.guard, title: m.guard }));
       if (m.stale) row.title = `Last read ${new Date(m.at).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}: the usage meter hasn't answered since`;
       return row;
     }),

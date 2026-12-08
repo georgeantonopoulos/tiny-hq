@@ -9,9 +9,11 @@ import { Timetable } from './timetable.ts';
 import { Desk } from './desk.ts';
 import { renderUsage, wireMic } from './topbar.ts';
 import { startHappenings, type Gag } from './whimsy.ts';
+import { rollOuting, type Outing } from './outings.ts';
 import { Sound, wireSoundSwitch } from './sound.ts';
 import { wireAwakeSwitch } from './awake.ts';
-import { darker, lookFor, paintCanvas, personPixels } from './sprites.ts';
+import { wireAnimSwitch } from './anim-switch.ts';
+import { darker, lookFor, MANAGER_TIE, paintCanvas, personPixels, withRoomLook } from './sprites.ts';
 
 const $ = (id: string) => document.getElementById(id) as HTMLElement;
 
@@ -91,7 +93,7 @@ async function start(): Promise<void> {
     face.width = 36;
     face.height = 48;
     face.className = 'card-face';
-    if (who) paintCanvas(face, personPixels(who.palette, isManager ? '#d8443c' : darker(who.palette.shirt), 'idle', lookFor(isManager ? 'Manager' : who.name)));
+    if (who) paintCanvas(face, personPixels(who.palette, isManager ? MANAGER_TIE : darker(who.palette.shirt), 'idle', isManager ? lookFor('Manager') : withRoomLook(lookFor(who.name), office.characterOf(room.project?.path))));
     const title = el('div', 'card-title');
     title.append(el('h2', '', who?.name ?? room.name), el('div', 'card-where', isManager ? 'Manager · the whole office' : `${room.name} · ${shortPath(room.project?.path ?? '')}`));
     head.append(face, title);
@@ -217,6 +219,10 @@ async function start(): Promise<void> {
     const r = await api.boardGoal(folder, goal);
     return 'error' in r ? r.error : null;
   };
+  board.onStart = async (jobId) => {
+    const r = await api.boardStart(jobId);
+    return 'error' in r ? r.error : null;
+  };
   board.onBringBack = async (room, text) => {
     const r = await api.boardDismiss(room, text, undefined, true);
     return 'error' in r ? r.error : null;
@@ -254,6 +260,8 @@ async function start(): Promise<void> {
   const sound = new Sound();
   wireSoundSwitch($('sound') as HTMLButtonElement, sound);
   wireAwakeSwitch($('awake') as HTMLButtonElement, (on) => api.awake(on));
+  // Animations: off by default (a still office is calmer to work beside), on with the switch; remembered per browser.
+  wireAnimSwitch($('anim') as HTMLButtonElement, (on) => office.setAnimated(on));
   const asksSeen = new Set<string>(); // every question ever seen: one that comes back never chimes twice
   let lastDone = 0; // the latest job finish seen
   // Back from a hidden tab: catch up silently (what changed meanwhile may be hours old).
@@ -275,6 +283,7 @@ async function start(): Promise<void> {
     }
   }
   let coffeeSeen = 0;
+  let matchSeen = 0;
   let pageBuild = '';
   // Only a field with text in it holds back a reload: focus alone stays on the chat box after a
   // line is sent, so the page would keep running old code indefinitely.
@@ -306,6 +315,11 @@ async function start(): Promise<void> {
     if (r.coffee && r.coffee.at !== coffeeSeen) {
       if (Date.now() - r.coffee.at < 10 * 60_000) office.coffeeBreak(r.coffee.who, new Date(r.coffee.at).toISOString());
       coffeeSeen = r.coffee.at;
+    }
+    // A table tennis match called in the last 10 minutes (manager/pingpong): two idle people play.
+    if (r.pingpong && r.pingpong.at !== matchSeen) {
+      if (Date.now() - r.pingpong.at < 10 * 60_000 && office.tableTennis(r.pingpong.players)) noteOuting('pingpong', r.pingpong.at);
+      matchSeen = r.pingpong.at;
     }
     // Someone needs the owner's yes: Approve / No over their head.
     office.showAsks(r.asks, async (askId, answer) => {
@@ -363,7 +377,7 @@ async function start(): Promise<void> {
   // Each room's flair (written by Tiny HQ for each project); re-read every 10 minutes, and a
   // change redraws the floor where it is.
   office.setFlair(await api.flair());
-  setInterval(() => void api.flair().then((f) => office.setFlair(f)), 10 * 60_000);
+  setInterval(() => void api.flair().then((f) => office.setFlair(f)), 60_000); // a room that styles itself shows its change within a minute
   await load(false);
   terminal.restore(); // back in the session the owner was last in
   const lines = MANAGER_LINES(office.current?.names?.owner ?? 'friend');
@@ -390,7 +404,35 @@ async function start(): Promise<void> {
     },
     isFree: (id) => office.isFree(id),
   });
+  // The floor's own outings (outings.ts): a roll a minute for a table tennis match or the food
+  // truck or a coffee chat, only while the page is in view, so a hidden tab doesn't use them up.
+  setInterval(() => {
+    if (document.hidden) return;
+    const kind = rollOuting(new Date(), lastOutings(), Math.random);
+    if (!kind) return;
+    const came = kind === 'pingpong' ? office.tableTennis(undefined, true) : kind === 'truck' ? office.foodTruck() : office.coffeeChat();
+    if (came) noteOuting(kind);
+  }, 60_000);
+  // From the browser's console: office.foodTruck(), office.tableTennis(), office.coffeeChat().
+  Object.assign(window, { office });
   document.addEventListener('visibilitychange', () => void poll().catch(fail));
+}
+
+// When each outing last came, kept in this browser so a reload doesn't bring them straight back.
+const OUTINGS_KEY = 'office.outings';
+function lastOutings(): Partial<Record<Outing, number>> {
+  try {
+    return JSON.parse(localStorage.getItem(OUTINGS_KEY) ?? '{}') as Partial<Record<Outing, number>>;
+  } catch {
+    return {};
+  }
+}
+function noteOuting(kind: Outing, at = Date.now()): void {
+  try {
+    localStorage.setItem(OUTINGS_KEY, JSON.stringify({ ...lastOutings(), [kind]: at }));
+  } catch {
+    // private mode: outings just come a little more often
+  }
 }
 
 function fail(err: unknown): void {

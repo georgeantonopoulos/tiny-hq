@@ -106,7 +106,7 @@ test('rooms are told the same reasons everywhere, choice included: guard, nudge,
   // The longest job a brief allows still gets every rule and the closing "done" step.
   const long = nudgeLine(job({ title: 'T'.repeat(120), done: 'D'.repeat(1200) }), '/Users/someone/.tiny-hq/app/manager/job');
   assert.match(long, /--why <[^>]*choice[^>]*>/);
-  assert.match(long, /and report to the manager\.$/);
+  assert.match(long, /and report to your manager\.$/);
   const brief = briefTemplate({ id: 'j1', title: 'Ship it', done: 'shipped', room: '/d/app' });
   assert.match(brief, /--why choice --choices/);
   assert.doesNotMatch(brief, /Any other choice is yours/);
@@ -142,7 +142,7 @@ test('every manager/ command ships in the npm package', () => {
   const files = (JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { files: string[] }).files;
   for (const f of readdirSync(dir)) {
     const st = statSync(join(dir, f));
-    if (!st.isFile() || f.startsWith('.') || /\.(md|json|txt|log)$/.test(f)) continue;
+    if (!st.isFile() || f.startsWith('.') || /\.(md|json|txt|log|png|jpe?g|gif|mov|mp4)$/.test(f)) continue;
     assert.ok(files.includes(`manager/${f}`) || files.includes('manager'), `manager/${f} is not in package.json "files"`);
   }
 });

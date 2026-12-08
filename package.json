@@ -31,6 +31,8 @@
     "manager/schedule",
     "manager/screen",
     "manager/usage",
+    "manager/guard",
+    "manager/pingpong",
     "manager/CLAUDE.template.md",
     "manager/.claude/settings.json",
     "manager/.claude/output-styles",

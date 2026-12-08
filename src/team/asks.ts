@@ -8,6 +8,7 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { withFileLock } from './file-lock.ts';
 import { normTarget } from './posts.ts';
+import { own, typedText, type Rec } from './owner-words.ts';
 
 export interface Ask {
   id: string; // random, short
@@ -24,6 +25,8 @@ export interface Ask {
   tried?: string; // what the asker already tried, shown to the owner under the question
   askedFor?: true; // put over this room by someone else (The manager's `ask --room`): never the room's own question; the owner's answer goes into the room's chat as their own click (roomLine) and a copy to the session that asked
   post?: string; // --why post: the exact text the owner approves; their Approve gives a one-time pass for it
+  look?: { name: string; sha256: string; bytes: number }[]; // --look <picture>: what the change looks like, shown on the button for the owner to judge by eye
+  noLook?: string; // --no-look "<why>": a merge button with nothing to look at says why
   media?: { name: string; sha256: string; bytes: number }; // --why post --media: the one file the post carries; the pass lets only it up, and the post can't go without it
   target?: string; // --why post: where it goes (owner/repo#N, owner/repo, or a page URL); the pass is only for there
   deploy?: { changes: string; proven: string; commits: string[] }; // a deploy's button: what changes, what was proven where, the commits since the last approved deploy
@@ -60,6 +63,9 @@ function validDeploy(d: unknown): Ask['deploy'] | undefined {
   return changes && proven ? { changes, proven, commits } : undefined;
 }
 
+// At most this many pictures on one button (--look).
+export const LOOK_MAX = 4;
+
 // A post's file: its name, size and SHA-256, as manager/ask read them.
 function validMedia(m: unknown): Ask['media'] | undefined {
   const o = m as Record<string, unknown> | null;
@@ -85,12 +91,15 @@ export function validAsk(a: unknown): Ask | undefined {
     ...(validOptions(o.options) && !(typeof o.job === 'string') ? { options: validOptions(o.options) } : {}),
     ...(typeof o.forJob === 'string' && /^[a-z0-9][a-z0-9-]{0,40}$/.test(o.forJob) && typeof o.job !== 'string' && (o.askedFor !== true || !!o.trust) ? { forJob: o.forJob } : {}),
     ...(typeof o.why === 'string' && clean(o.why, 20) ? { why: clean(o.why, 20) } : {}),
-    ...(typeof o.tried === 'string' && clean(o.tried, 400) ? { tried: clean(o.tried, 400) } : {}),
+    // 400 for what the room tried; a merge button adds Codex's answers after it (src/team/codex-check.ts).
+    ...(typeof o.tried === 'string' && clean(o.tried, 1600) ? { tried: clean(o.tried, 1600) } : {}),
     // A post's exact text (button-only posts): kept as written, line breaks included.
     ...(typeof o.post === 'string' && o.why === 'post' && o.post.trim() ? { post: o.post.replace(/[\x00-\x08\x0b-\x1f\x7f]/g, '').slice(0, 5000) } : {}),
     ...(typeof o.target === 'string' && o.why === 'post' && normTarget(o.target) ? { target: normTarget(o.target) } : {}),
     ...(validDeploy(o.deploy) && o.why === 'post' ? { deploy: validDeploy(o.deploy) } : {}),
     ...(validMedia(o.media) && o.why === 'post' ? { media: validMedia(o.media) } : {}),
+    ...(Array.isArray(o.look) && o.look.some((m) => validMedia(m)) ? { look: o.look.map(validMedia).filter((m): m is NonNullable<Ask['media']> => !!m).slice(0, LOOK_MAX) } : {}),
+    ...(typeof o.noLook === 'string' && clean(o.noLook, 300) ? { noLook: clean(o.noLook, 300) } : {}),
     ...(typeof o.urgent === 'string' && clean(o.urgent, 200) ? { urgent: clean(o.urgent, 200) } : {}),
     ...(typeof o.since === 'number' && o.since > 0 && o.since <= (typeof o.createdAt === 'number' ? o.createdAt : Date.now()) ? { since: o.since } : {}),
     ...(o.askedFor === true && typeof o.sessionId === 'string' ? { askedFor: true as const } : {}),
@@ -170,7 +179,12 @@ export function asksPath(managerNotesDir: string): string {
   return `${managerNotesDir}/asks.json`;
 }
 
-export const MAX_ASKS_PER_FOLDER = 5;
+// How many open buttons one room may have. `ask` refuses one more (it names those up); nothing
+// already up is ever pushed off: a cap that dropped the oldest without a word would make buttons
+// vanish from the owner's list when more went up.
+export const MAX_ASKS_PER_FOLDER = 12;
+export const roomIsFull = (asks: Ask[], folder: string, question: string): boolean =>
+  asks.filter((x) => x.folder === folder && x.question !== question.replace(/[\x00-\x1f\x7f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 200)).length >= MAX_ASKS_PER_FOLDER;
 
 // A new ask joins the folder's open ones. Only the same question again (or a new
 // `job wait` for the same job) replaces its older copy; past five the oldest goes.
@@ -182,7 +196,7 @@ export function addAsk(asks: Ask[], folder: string, question: string, now = Date
   // Asking the same again keeps its first time, so a waiting button isn't pushed to a later list.
   const old = asks.find(same);
   const a: Ask = old ? { ...fresh, since: Math.min(old.since ?? old.createdAt, now) } : fresh;
-  const mine = [...asks.filter((x) => x.folder === folder && !same(x)), a].slice(-MAX_ASKS_PER_FOLDER);
+  const mine = [...asks.filter((x) => x.folder === folder && !same(x)), a];
   return oneQuestionPerJob([...asks.filter((x) => x.folder !== folder), ...mine]);
 }
 
@@ -271,10 +285,7 @@ export function wantsAction(ask: Ask, answer: Answer): boolean {
 // Lines the office (or Claude Code) types into a session's chat: never the owner's own answer.
 // Also Claude Code's own records of commands, shell output and Esc. Whiteboard clicks the office
 // types into the manager's chat say so in the line ("on your whiteboard", "(They clicked …").
-const OFFICE_LINE = /^\s*(<pasted_content|<task-notification|<cross-session-message|<system-reminder|<command-|<local-command|<bash-|\[Request interrupted|\[Office[: ]|\[Scheduled: |The owner: (yes|no|done|sign in)\b|The owner chose: |The owner: (action this|bring back|don't action|drop job)|The owner (set|cleared) the goal|Job [a-z0-9-]+: read )/;
-const OFFICE_ANYWHERE = /on your whiteboard|\(They (clicked|picked|tapped|typed) /;
-// A chat summary left by compaction is never the owner's typed answer.
-const COMPACTED = /^\s*This session is being continued from a previous conversation/;
+// What counts as the owner's typing is decided in one place: src/team/owner-words.ts.
 
 // What the owner typed into a session's chat after `since` (ms), from its transcript lines, if anything.
 // Otherwise an owner who answers by chatting in the room leaves the button up, out of date.
@@ -291,13 +302,16 @@ const keyWords = (s: string) => new Set((s.toLowerCase().match(/[a-z][a-z0-9-]{4
 export function answersAsk(said: string, ask: Ask): boolean {
   // What the owner wrote themselves: not a pasted block or an office line that came in with it (a short
   // reply plus a pasted job report used to share words with the merge question and take its button down).
-  const t = said.replace(/<pasted_content[\s\S]*?<\/pasted_content[^>]*>/g, ' ').replace(/^\s*\[Office[^\n]*$/gm, ' ').trim();
+  const t = own(said);
   if (!t) return false;
+  // A line naming numbers (#87) answers only the buttons that carry one of them: "Merge #87, what
+  // do you mean…" would otherwise take down every button in the room with a Merge option.
+  const nums = new Set([...ask.question.matchAll(/#(\d+)/g)].map((m) => m[1]));
+  const named = [...t.matchAll(/#(\d+)/g)].map((m) => m[1]);
+  if (named.length) return named.some((n) => nums.has(n));
   if (ANSWER_WORD.test(t)) return true;
   const low = t.toLowerCase();
   if ((ask.options ?? []).some((o) => low.includes(o.toLowerCase()))) return true;
-  const nums = new Set([...ask.question.matchAll(/#(\d+)/g)].map((m) => m[1]));
-  if ([...t.matchAll(/#(\d+)/g)].some((m) => nums.has(m[1]))) return true;
   if (t.length > 400) return false; // a long message is about something else, not a reply to a button
   const mine = keyWords(ask.question);
   return [...keyWords(t)].filter((w) => mine.has(w)).length >= 2;
@@ -306,21 +320,19 @@ export function answersAsk(said: string, ask: Ask): boolean {
 export function typedLinesSince(lines: string[], since: number): string[] {
   const out: string[] = [];
   for (const line of lines) {
-    if (!line.includes('"user"')) continue;
-    let d: { type?: string; isMeta?: boolean; isSidechain?: boolean; isCompactSummary?: boolean; isVisibleInTranscriptOnly?: boolean; timestamp?: string; origin?: { kind?: string }; message?: { content?: unknown } };
+    if (!line.includes('"user"') && !line.includes('queued_command')) continue;
+    let d: Rec;
     try {
       d = JSON.parse(line);
     } catch {
       continue;
     }
-    if (d.type !== 'user' || d.isMeta || d.isSidechain || !(Date.parse(d.timestamp ?? '') > since)) continue;
-    // Claude Code's summary of a chat that ran out of room is filed as a user line: never the owner.
-    // Read as a typed answer, a summary naming a PR took down that room's open button.
-    if (d.isCompactSummary || d.isVisibleInTranscriptOnly) continue;
-    if (d.origin?.kind && d.origin.kind !== 'human') continue; // task notifications and the like
-    const c = d.message?.content;
-    const text = typeof c === 'string' ? c : Array.isArray(c) ? c.filter((x) => x && (x as { type?: string }).type === 'text').map((x) => (x as { text?: string }).text ?? '').join('') : '';
-    if (text.trim() && !OFFICE_LINE.test(text) && !COMPACTED.test(text) && !OFFICE_ANYWHERE.test(text)) out.push(text.trim());
+    if (!(Date.parse(d.timestamp ?? '') > since)) continue;
+    // Claude Code's summary of a chat that ran out of room is filed as a user line: never the owner
+    // (read as a typed answer, a summary naming a PR would take down that room's button). typedText
+    // skips it, and office lines.
+    const text = typedText(d);
+    if (text) out.push(text);
   }
   return out;
 }

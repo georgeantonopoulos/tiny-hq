@@ -187,12 +187,12 @@ export class Api {
     }
   }
 
-  // The manager's whiteboard: their notebook as last written.
-  async board(): Promise<{ notebook: string; updatedAt: number; jobs?: BoardJob[]; dismissed?: DismissedItem[]; goals?: Record<string, string>; office?: string[] } | { error: string }> {
+  // Your manager's whiteboard: their notebook, goals, and structured tasks per room.
+  async board(): Promise<{ notebook: string; updatedAt: number; jobs?: BoardJob[]; dismissed?: DismissedItem[]; goals?: Record<string, string>; shares?: Record<string, number>; office?: string[] } | { error: string }> {
     try {
       const r = await fetch('/api/board', { headers: this.headers() });
       if (!r.ok) return { error: `refused (${r.status})` };
-      return (await r.json()) as { notebook: string; updatedAt: number; jobs?: BoardJob[]; dismissed?: DismissedItem[]; goals?: Record<string, string>; office?: string[] };
+      return (await r.json()) as { notebook: string; updatedAt: number; jobs?: BoardJob[]; dismissed?: DismissedItem[]; goals?: Record<string, string>; shares?: Record<string, number>; office?: string[] };
     } catch {
       return { error: "couldn't reach the Mac" };
     }
@@ -200,12 +200,12 @@ export class Api {
 
   // Who has a running Claude session: "manager" for the manager, "lead:<room>" per project.
   // ...and the last thing each said (the manager's speech bubble).
-  async sessions(): Promise<{ sessions: Record<string, 'busy' | 'idle'>; models: Record<string, string>; said: Record<string, { text: string; at: string; to?: string; images?: number }>; waiting: Record<string, { kind: string; text: string }>; asks: Record<string, { id: string; question: string; more?: number; options?: string[]; tried?: string; password?: boolean; post?: string; target?: string; media?: string; still?: string; deploy?: { changes: string; proven: string; commits: string[] }; held?: number }>; lastDone?: number; deskUnread: number; coffee?: { at: number; who: { id: string; name: string; line: string }[] }; build?: string }> {
+  async sessions(): Promise<{ sessions: Record<string, 'busy' | 'idle'>; models: Record<string, string>; said: Record<string, { text: string; at: string; to?: string; images?: number }>; waiting: Record<string, { kind: string; text: string }>; asks: Record<string, { id: string; question: string; more?: number; options?: string[]; tried?: string; password?: boolean; post?: string; target?: string; media?: string; still?: string; deploy?: { changes: string; proven: string; commits: string[] }; held?: number }>; lastDone?: number; deskUnread: number; coffee?: { at: number; who: { id: string; name: string; line: string }[] }; pingpong?: { at: number; players?: string[] }; build?: string }> {
     const r = await fetch('/api/sessions', { headers: this.headers() });
     if (r.status === 401 || r.status === 403) throw new AuthError(`sessions: ${r.status}`);
     if (!r.ok) throw new Error(`sessions: ${r.status}`); // the page keeps what it last knew
-    const body = (await r.json()) as { sessions: Record<string, 'busy' | 'idle'>; models?: Record<string, string>; said?: Record<string, { text: string; at: string; to?: string; images?: number }>; waiting?: Record<string, { kind: string; text: string }>; asks?: Record<string, { id: string; question: string; more?: number; options?: string[]; tried?: string; password?: boolean; post?: string; target?: string; media?: string; still?: string }>; lastDone?: number; deskUnread?: number; coffee?: { at: number; who: { id: string; name: string; line: string }[] }; build?: string };
-    return { sessions: body.sessions, models: body.models ?? {}, said: body.said ?? {}, waiting: body.waiting ?? {}, asks: body.asks ?? {}, ...(body.lastDone ? { lastDone: body.lastDone } : {}), deskUnread: body.deskUnread ?? 0, ...(body.coffee ? { coffee: body.coffee } : {}), ...(body.build ? { build: body.build } : {}) };
+    const body = (await r.json()) as { sessions: Record<string, 'busy' | 'idle'>; models?: Record<string, string>; said?: Record<string, { text: string; at: string; to?: string; images?: number }>; waiting?: Record<string, { kind: string; text: string }>; asks?: Record<string, { id: string; question: string; more?: number; options?: string[]; tried?: string; password?: boolean; post?: string; target?: string; media?: string; still?: string }>; lastDone?: number; deskUnread?: number; coffee?: { at: number; who: { id: string; name: string; line: string }[] }; pingpong?: { at: number; players?: string[] }; build?: string };
+    return { sessions: body.sessions, models: body.models ?? {}, said: body.said ?? {}, waiting: body.waiting ?? {}, asks: body.asks ?? {}, ...(body.lastDone ? { lastDone: body.lastDone } : {}), deskUnread: body.deskUnread ?? 0, ...(body.coffee ? { coffee: body.coffee } : {}), ...(body.pingpong ? { pingpong: body.pingpong } : {}), ...(body.build ? { build: body.build } : {}) };
   }
 
   // The coffee room's board: what the rooms learned and shared.
@@ -245,6 +245,14 @@ export class Api {
   // The owner sets (or clears, with '') a room's goal on the whiteboard; the manager is told.
   async boardGoal(folder: string, goal: string): Promise<{ ok: true } | { error: string }> {
     const r = await fetch('/api/board/goal', { method: 'POST', headers: this.headers({ 'content-type': 'application/json' }), body: JSON.stringify({ folder, goal }) }).catch(() => null);
+    if (!r) return { error: "Couldn't reach the Mac." };
+    const body = (await r.json().catch(() => ({}))) as { error?: string };
+    return r.ok ? { ok: true } : { error: body.error ?? `refused (${r.status})` };
+  }
+
+  // The owner clicks 1-click Go on a proposed task on the whiteboard: starts it directly in the room.
+  async boardStart(jobId: string): Promise<{ ok: true } | { error: string }> {
+    const r = await fetch('/api/board/start', { method: 'POST', headers: this.headers({ 'content-type': 'application/json' }), body: JSON.stringify({ jobId }) }).catch(() => null);
     if (!r) return { error: "Couldn't reach the Mac." };
     const body = (await r.json().catch(() => ({}))) as { error?: string };
     return r.ok ? { ok: true } : { error: body.error ?? `refused (${r.status})` };
@@ -334,14 +342,19 @@ export interface DismissedItem {
   at: number;
 }
 
-// An open job on the whiteboard: what the owner asked for, in which room, and whether it's waiting on them.
+// A task on the whiteboard: active, waiting, ready for check, or proposed for 1-click Go.
 export interface BoardJob {
   id: string;
   room: string;
+  folder?: string;
   title: string;
   done: string;
   status: string;
   waitingFor?: string;
   holdFor?: string; // waiting on an outside event until holdUntil (not on the owner)
   holdUntil?: number;
+  auto?: true; // opened by Tiny HQ from the owner's typing in the room
+  readyProof?: string; // verification note when marked ready
+  items?: { text: string; done?: boolean; proof?: string }[]; // checklist items
+  check?: { state: string; missing?: number }; // Tiny HQ's work check (src/team/work-check.ts)
 }

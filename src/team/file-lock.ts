@@ -22,9 +22,11 @@ export function withFileLock<T>(path: string, fn: () => T, busy = `${path} is bu
       let stale = false;
       // Its age: the time written inside it, or (just taken, nothing written yet) the folder's own
       // age, so a lock another process has only this moment taken is never mistaken for a stale one.
+      // A time still being written reads as empty, and Number('') is 0, which looked a lifetime old:
+      // a waiting process then took a live lock over and one of the two changes was lost.
       try {
         const at = Number(readFileSync(`${lock}/at`, 'utf8'));
-        if (!at) throw new Error('time not written yet'); // fall back to the folder's age
+        if (!(at > 0)) throw new Error('not written yet');
         stale = Date.now() - at > STALE_MS;
       } catch {
         try {

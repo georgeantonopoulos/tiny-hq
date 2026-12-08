@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.3.0: checked work, goals on your click, and a guard for the 5-hour window
+
+**New**
+
+- **Job checklists:** a job can carry items (`job propose … --check "<item>"`). The room ticks each with proof (`job check`), then marks the job ready (`job ready`); Tiny HQ checks the work and closes it, or sends it back with what's missing.
+- **Work checked against what you asked:** when a room stops after changing something, a separate read-only Claude compares the result with your own words in that room and names anything missing.
+- **A 5-hour guard:** with a usage meter set up, Tiny HQ paces working rooms when your 5-hour Claude window is on course to run out, pausing a few and starting them again after it resets. `manager/guard` shows what it read and who is paused.
+- **A sign-in reminder** two days before Claude Code's login runs out.
+- **Idle test servers are stopped** an hour after the session that started them finished.
+- **Table tennis:** idle people sometimes walk to the table and play (`manager/pingpong`, no tokens).
+- **Terminal:** copying gives exactly what you selected, and a strip down the right edge scrolls long chats.
+
+**Changed**
+
+- **Room goals move on your click.** Rooms no longer take steps toward a goal on their own: your manager proposes tasks for it, and each starts as a job only when you click Go on the whiteboard. The `goalRooms` setting is gone.
+- **Lines Tiny HQ sends into a session start with `[Tiny HQ: …]`.** Lines with older tags are still recognised as Tiny HQ's, not yours.
+- **Nudges stop when they don't help:** after two nudges in a row that changed nothing, the job is marked stuck and your manager is told, instead of nudging forever.
+- **Messages for a busy manager wait** and arrive together, each saying how long it waited.
+
+**Fixed**
+
+- A short reply typed in a room no longer counts as your answer to a question when it only came in with a pasted block or a Tiny HQ line.
+- Room looks are part of the happenings extra, so turning extras off stops their token use too.
+
 ## 0.2.0: setup in the browser, and a first install that works
 
 The first version on npm, as `tiny-hq-office` (npm keeps `tiny-hq` back as too close to another package's name): `npx tiny-hq-office` installs it, and the command it adds is still `tiny-hq`.
