@@ -59,7 +59,9 @@ test('daemon: localhost only, token required, survives bad bodies', async () => 
     assert.equal((await call(port, '/api/floor', { headers: { authorization: 'Bearer wrong' } })).status, 401);
     assert.equal((await call(port, '/health', { host: 'evil.example:80' })).status, 421);
     assert.equal((await call(port, '/api/floor', { headers: { ...auth, origin: 'https://evil.example' } })).status, 403);
-    assert.deepEqual(JSON.parse((await call(port, '/api/sessions', { headers: auth })).body), { sessions: { manager: 'busy' }, said: {} });
+    // Only what this test set up: other fields (the table-tennis match, coffee) come from the live files.
+    const { sessions, said } = JSON.parse((await call(port, '/api/sessions', { headers: auth })).body);
+    assert.deepEqual({ sessions, said }, { sessions: { manager: 'busy' }, said: {} });
     assert.equal((await call(port, '/api/login', { method: 'POST', body: 'not json' })).status, 400);
     assert.equal((await call(port, '/nope', { headers: auth })).status, 404);
     assert.equal((await call(port, '/health')).status, 200, 'still alive');

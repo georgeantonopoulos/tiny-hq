@@ -451,6 +451,18 @@ function drawAtrium(g: Graphics, z: FloorZone, p: Palette, night: boolean): void
   }
 }
 
+// Where a recreation zone's table stands, in world pixels (the table tennis match plays here).
+export function pingPongTable(z: FloorZone): { x: number; y: number; w: number; h: number } {
+  const px = z.x * TILE;
+  const py = z.y * TILE;
+  const pw = z.w * TILE;
+  const ph = z.h * TILE;
+  const hasExtras = pw >= 210;
+  const w = ri(Math.min(112, Math.max(76, hasExtras ? pw * 0.52 : pw - 42)));
+  const h = ri(Math.min(62, Math.max(44, ph - 40)));
+  return { x: hasExtras ? px + 26 : px + ri((pw - w) / 2), y: py + ri((ph - h) / 2), w, h };
+}
+
 function drawRecreation(g: Graphics, z: FloorZone, p: Palette, night: boolean): void {
   const px = z.x * TILE;
   const py = z.y * TILE;
@@ -463,10 +475,7 @@ function drawRecreation(g: Graphics, z: FloorZone, p: Palette, night: boolean): 
 
   // Pixel Ping-Pong Table (solid nested fills, integer coordinates).
   const hasExtras = pw >= 210;
-  const tw = ri(Math.min(112, Math.max(76, hasExtras ? pw * 0.52 : pw - 42)));
-  const tht = ri(Math.min(62, Math.max(44, ph - 40)));
-  const tx = hasExtras ? px + 26 : px + ri((pw - tw) / 2);
-  const ty = py + ri((ph - tht) / 2);
+  const { x: tx, y: ty, w: tw, h: tht } = pingPongTable(z);
 
   g.rect(tx + 3, ty + 6, tw, tht).fill({ color: 0x000000, alpha: 0.22 });
   g.rect(tx + 8, ty + tht - 2, 4, 7).fill(p.metalDark);

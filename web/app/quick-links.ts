@@ -11,9 +11,44 @@ export interface QuickLink {
 
 export const linkHref = (url: string, here: string): string => url.replace(/\{here\}/g, here);
 
+// The bar folds away. A toggle at its left end; the choice is kept on this device.
+const FOLD_KEY = 'office.dock.folded';
+const isFolded = (): boolean => {
+  try {
+    return localStorage.getItem(FOLD_KEY) === '1';
+  } catch {
+    return false;
+  }
+};
+
+function foldButton(dock: HTMLElement): HTMLButtonElement {
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.className = 'dock-fold';
+  const show = (folded: boolean) => {
+    dock.classList.toggle('folded', folded);
+    b.textContent = folded ? '›' : '‹';
+    b.title = folded ? 'Show quick links' : 'Hide quick links';
+    b.setAttribute('aria-label', b.title);
+    b.setAttribute('aria-expanded', String(!folded));
+  };
+  b.addEventListener('click', () => {
+    const folded = !dock.classList.contains('folded');
+    try {
+      localStorage.setItem(FOLD_KEY, folded ? '1' : '0');
+    } catch {
+      /* private mode: folds for this visit only */
+    }
+    show(folded);
+  });
+  show(isFolded());
+  return b;
+}
+
 export function renderLinks(dock: HTMLElement, links: QuickLink[], here: string, launch?: (name: string) => Promise<{ ok: boolean; error?: string }>): void {
   dock.replaceChildren();
   dock.hidden = links.length === 0;
+  if (links.length) dock.append(foldButton(dock));
   for (const l of links) {
     const a = document.createElement('a');
     a.className = 'dock-link';

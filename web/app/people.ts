@@ -3,7 +3,10 @@
 // hides their legs); while walking they move onto the hallway layer above all
 // rooms. Original pixel art, drawn in code.
 
+import type { Character } from './flair-kit.ts';
 import { drawPixels, lookFor, personPixels, SPRITE_W, type Frame, type Palette } from './sprites.ts';
+
+type Pixels = (string | null)[][];
 
 type Container = import('pixi.js').Container;
 type Graphics = import('pixi.js').Graphics;
@@ -16,8 +19,6 @@ export interface Point {
 const SPEED = 320; // px per second: a brisk trot, so a trip across the floor takes a few seconds
 const STEP_MS = 85; // walk-cycle frame time (quicker steps to match)
 const PX = 3; // screen pixels per sprite pixel
-const HALF = (SPRITE_W * PX) / 2;
-const SPRITE_H_PX = 16 * PX;
 
 export class Person {
   readonly id: string;
@@ -35,6 +36,7 @@ export class Person {
   #nextBlink = 0; // ms until the next blink
   #frame: Frame = 'idle';
   readonly #phase: number;
+  readonly #half: number; // half the sprite's width on screen
   readonly home: Point; // world coordinates
   readonly #homeParent: Container;
   #hallway: Container | undefined;
@@ -43,16 +45,20 @@ export class Person {
   mood: 'idle' | 'working' | 'blocked' = 'idle';
   #trick: { kind: 'spin' | 'hop'; t: number; face: number } | undefined; // a happening's little move (see antics.ts)
 
-  constructor(o: { id: string; name: string; palette: Palette; tie: string; home: Point; homeParent: Container; homeIndex?: number; phase?: number }) {
+  constructor(o: { id: string; name: string; palette: Palette; tie: string; home: Point; homeParent: Container; homeIndex?: number; phase?: number; pixels?: (f: Frame) => Pixels; character?: Character; px?: number }) {
     this.id = o.id;
     this.name = o.name;
     this.home = o.home;
     this.#homeParent = o.homeParent;
     this.#phase = o.phase ?? 0;
     const look = lookFor(o.id === 'manager' ? 'Manager' : o.name);
+    const px = o.px ?? PX; // a smaller helper (a pet) draws its pixels smaller
+    const idle = o.pixels ? o.pixels('idle') : undefined;
+    this.#half = ((idle?.[0]?.length ?? SPRITE_W) * px) / 2;
+    const tall = (idle?.length ?? 16) * px;
     const draw = (f: Frame) => {
       const g = new PIXI.Graphics();
-      drawPixels(g, personPixels(o.palette, o.tie, f, look), 0, 0, PX);
+      drawPixels(g, o.pixels ? o.pixels(f) : personPixels(o.palette, o.tie, f, look, o.character), 0, 0, px);
       g.visible = f === 'idle';
       this.#body.addChild(g);
       return g;
@@ -60,9 +66,9 @@ export class Person {
     this.#frames = { idle: draw('idle'), blink: draw('blink'), stepA: draw('stepA'), stepB: draw('stepB') };
     // A soft shadow under their feet, then the body. Sprites are 36px wide;
     // flip around their middle when walking left.
-    this.root.addChild(new PIXI.Graphics().ellipse(HALF, SPRITE_H_PX, 14, 4).fill({ color: 0x000000, alpha: 0.18 }));
-    this.#body.pivot.set(HALF, 0);
-    this.#body.position.set(HALF, 0);
+    this.root.addChild(new PIXI.Graphics().ellipse(this.#half, tall, Math.min(14, this.#half * 0.8), 4).fill({ color: 0x000000, alpha: 0.18 }));
+    this.#body.pivot.set(this.#half, 0);
+    this.#body.position.set(this.#half, 0);
     this.root.addChild(this.#body);
     this.#nextBlink = 1500 + (this.#phase * 613) % 3000;
     this.#bubbleText = new PIXI.Text({ text: '', style: { fontFamily: 'ui-rounded, system-ui', fontSize: 11, fill: 0x221d28, wordWrap: true, wordWrapWidth: 220 } });
@@ -78,6 +84,11 @@ export class Person {
   // A happening's move, played at their desk: a chair spin or a happy hop (about a second).
   trick(kind: 'spin' | 'hop'): void {
     this.#trick = { kind, t: 0, face: this.#body.scale.x < 0 ? -1 : 1 }; // the way they were facing
+  }
+
+  // Turn to face right (1) or left (-1), standing still (a table tennis player facing the table).
+  face(dir: 1 | -1): void {
+    this.#body.scale.x = dir;
   }
 
   get walking(): boolean {
@@ -130,7 +141,13 @@ export class Person {
     });
   }
 
-  tick(dtMs: number, t: number): void {
+  // Walking, or playing a trick: needs smooth frames.
+  get moving(): boolean {
+    return this.#path.length > 0 || this.#trick !== undefined;
+  }
+
+  // still: no blinking or bobbing at rest (Tiny HQ is drawn still; see Office.animate).
+  tick(dtMs: number, t: number, still = false): void {
     if (this.#bubble.visible && performance.now() > this.#until) this.#bubble.visible = false;
     if (this.#path.length) {
       const target = this.#path[0]!;
@@ -161,7 +178,8 @@ export class Person {
       return;
     }
     // At rest: blink now and then, and a gentle bob, faster when working or typing.
-    this.#nextBlink -= dtMs;
+    if (still) t = 0;
+    this.#nextBlink -= still ? 0 : dtMs;
     if (this.#nextBlink <= 0) {
       if (this.#frame === 'blink') {
         this.#setFrame('idle');
@@ -174,10 +192,10 @@ export class Person {
     const busy = this.typing || this.mood === 'working';
     this.#dots.visible = busy;
     if (busy) {
-      const g = this.#dots.clear().roundRect(HALF - 13, -16, 26, 12, 6).fill({ color: 0xfdfaf3, alpha: 0.95 });
+      const g = this.#dots.clear().roundRect(this.#half - 13, -16, 26, 12, 6).fill({ color: 0xfdfaf3, alpha: 0.95 });
       for (let i = 0; i < 3; i++) {
         const up = Math.max(0, Math.sin(t / 160 - i * 0.9)) * 2;
-        g.circle(HALF - 7 + i * 7, -10 - up, 2).fill(0x5d5470);
+        g.circle(this.#half - 7 + i * 7, -10 - up, 2).fill(0x5d5470);
       }
     }
     this.#body.y = busy ? Math.round(Math.sin((t + this.#phase * 97) / 90) * 1.5) : Math.round(Math.sin((t + this.#phase * 97) / 800));
@@ -213,7 +231,7 @@ export class Person {
     const bg = new PIXI.Graphics().roundRect(0, 0, w, 11, 5).fill(colour);
     t.position.set(4, 0.5);
     c.addChild(bg, t);
-    c.position.set(HALF - w / 2, 52);
+    c.position.set(this.#half - w / 2, 52);
     this.root.addChild(c);
     this.#badge = c;
   }

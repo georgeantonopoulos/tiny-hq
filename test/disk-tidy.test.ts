@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, utimesSync, writeFileSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { allBuilds, gitAllows, keepReason, kindOf, pickToClear, projectsIn, idleFor, shortText, type Candidate } from '../src/team/disk-tidy.ts';
+import { allBuilds, clear, dueToTell, gitAllows, idleFor, keepReason, kindOf, pickToClear, projectsIn, shortText, TELL_EVERY_MS, type Candidate } from '../src/team/disk-tidy.ts';
 
 const GB = 1024 ** 3;
 const DAY = 24 * 60 * 60_000;
@@ -121,4 +121,20 @@ test('the low-disk alert names what grew since the most was free this week', asy
   const src = readFileSync(new URL('../src/team/disk-tidy.ts', import.meta.url), 'utf8');
   assert.match(src, /void sampleIfDue\(/, 'measured daily, whatever the free space');
   assert.match(src, /shortText\(after, kept, await whatGrew\(/, 'the alert carries what grew');
+});
+
+test('a disk falling fast is told again at once, not 6 hours later', () => {
+  const t = 1_000_000_000;
+  assert.equal(dueToTell(t, 40 * GB, 0, Infinity), true, 'first time short');
+  assert.equal(dueToTell(t + 60_000, 35 * GB, t, 40 * GB), false, 'a small fall within 6 hours waits');
+  assert.equal(dueToTell(t + 60_000, 30 * GB, t, 40 * GB), true, 'a further 10 GB fall is told at once');
+  assert.equal(dueToTell(t + TELL_EVERY_MS, 40 * GB, t, 40 * GB), true, 'still short after 6 hours');
+});
+
+test('hovering just over the line does not make the next dip news again', async () => {
+  const { backOver, RESET_GB, LOW_GB } = await import('../src/team/disk-tidy.ts');
+  const GB = 1024 ** 3;
+  assert.ok(RESET_GB > LOW_GB);
+  assert.equal(backOver((LOW_GB + 1) * GB), false, 'a hair over the line keeps the last telling');
+  assert.equal(backOver(RESET_GB * GB), true, 'back over the reset line: the next drop is news');
 });

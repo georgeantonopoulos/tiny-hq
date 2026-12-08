@@ -41,7 +41,7 @@ test('GitHub watch: other people only, first look learns, later looks tell the m
   const pr = { ...look.open[0]!, key: 'owner/Harbor#60', number: 60, title: 'New PR' };
   const later = foldIn(again, { open: [...look.open, pr], comments: look.comments }, now + 1_800_000);
   assert.deepEqual(later.untold.map((i) => i.number), [60]);
-  assert.match(roomGithubLine(later.untold), /^\[Office: GitHub\] New from other people on your repos: owner\/Harbor#60 \(PR, opened by /);
+  assert.match(roomGithubLine(later.untold), /^\[Tiny HQ: GitHub\] New from other people on your repos: owner\/Harbor#60 \(PR, opened by /);
   assert.doesNotMatch(roomGithubLine(later.untold), /New PR/, "strangers' titles never reach a chat");
   assert.match(roomGithubLine(later.untold), /only once the owner asks/);
   const bot = { ...pr, key: 'owner/orbit#7', repo: 'owner/orbit', number: 7, bot: true };

@@ -99,13 +99,16 @@ test('when the synced drive is away, a report waits in the office and goes over 
   assert.equal(listDesk(dir).reports[0]!.folder, 'Office');
 });
 
-test('the page draws the desk as a folder tree, under the synced drive\'s own name', () => {
-  const page = readFileSync(new URL('../web/app/desk.ts', import.meta.url), 'utf8');
-  assert.match(page, /export function deskTree/);
-  assert.match(page, /'details'/);
+test('the desk shows its root under the synced drive\'s own name', () => {
   assert.equal(shortRoot('/Users/sam/Library/Mobile Documents/com~apple~CloudDocs/Office Desk', '/Users/sam'), 'iCloud Drive/Office Desk');
   assert.equal(shortRoot('/Users/sam/Library/CloudStorage/GoogleDrive-x@y.z/My Drive/Desk', '/Users/sam'), 'Google Drive/My Drive/Desk');
   assert.equal(shortRoot('/Users/sam/.tiny-hq/desk/folders', '/Users/sam'), '~/.tiny-hq/desk/folders');
+});
+
+test('the page draws the desk as folders of tiles', () => {
+  const page = readFileSync(new URL('../web/app/desk.ts', import.meta.url), 'utf8');
+  assert.match(page, /export function deskTree/);
+  assert.match(page, /desk-tiles/);
 });
 
 test('moving the desk to another folder takes the reports already filed with it', () => {
@@ -120,4 +123,55 @@ test('moving the desk to another folder takes the reports already filed with it'
   assert.match(openReport(dir, 'aaaaaaaa', 5)!.html, /Sales/);
   assert.equal(moveDesk(dir, to), 0, 'moving again copies nothing twice');
   assert.throws(() => moveDesk(dir, join(dir, 'not-mounted', 'Desk')), /isn't there/);
+});
+
+// A document on the same topic is updated, not filed again as a new version.
+test('a report on the same topic replaces the earlier one: one page, unread again, old text kept', async () => {
+  const { topicOf } = await import('../src/team/desk.ts');
+  const dir = mkdtempSync(join(tmpdir(), 'desk-'));
+  const day = 86_400_000;
+  const a = fileReport(dir, 'CEO pipeline meeting: cost-cutting done + next (live board)', 'one', 'Bea', 10 * day, 'aaaaaaaa');
+  openReport(dir, a.id, 10 * day + 1);
+  const b = fileReport(dir, "CEO pipeline meeting v4: one-minute 'say this' at the top", 'four', 'Bea', 10 * day + 5, 'bbbbbbbb');
+  assert.equal(b.id, 'aaaaaaaa', 'same topic, same sender: same report');
+  assert.equal(b.replaced, true);
+  const list = listReports(dir);
+  assert.equal(list.length, 1);
+  assert.equal(list[0]!.read, undefined, 'unread again');
+  assert.match(openReport(dir, 'aaaaaaaa', 10 * day + 6)!.html, /four/);
+  assert.ok(existsSync(join(dir, 'desk', 'replaced')), 'the old text is kept in Tiny HQ');
+  // Versions marks and "(current)" don't make a new topic.
+  assert.equal(topicOf('Lumen 1.7 launch plan and drafts (current)'), topicOf('Lumen 1.7 launch plan and drafts'));
+  // A different sender, another topic, or older than 14 days: a new report.
+  fileReport(dir, 'CEO pipeline meeting: notes', 'x', 'Manager', 10 * day + 7, 'cccccccc');
+  fileReport(dir, 'Lumen 1.7 full test pass list', 'x', 'Bea', 10 * day + 8, 'dddddddd');
+  fileReport(dir, 'CEO pipeline meeting v9', 'x', 'Bea', 30 * day, 'eeeeeeee');
+  assert.equal(listReports(dir).length, 4);
+  // Tiny HQ's own reports share prefixes across different jobs: only the same title replaces.
+  fileReport(dir, 'Sent back three times: job one', 'x', 'Tiny HQ', 31 * day, 'ffffffff');
+  fileReport(dir, 'Sent back three times: job two', 'x', 'Tiny HQ', 31 * day + 1, 'gggggggg');
+  assert.equal(listReports(dir).length, 6);
+  // --update names the report outright.
+  assert.equal(fileReport(dir, 'Anything at all', 'y', 'Manager', 31 * day + 2, 'hhhhhhhh', undefined, false, 'cccccccc').id, 'cccccccc');
+  assert.throws(() => fileReport(dir, 'x', 'y', 'Manager', 31 * day + 3, 'iiiiiiii', undefined, false, 'zzzzzzzz'), /no report zzzzzzzz/);
+});
+
+// Reports should be fun to read, not admin docs: pictures go in the page.
+test('a report shows its pictures: inlined at filing, drawn as captioned figures, a missing one refused', async () => {
+  const { inlinePictures, accentFor } = await import('../src/team/desk.ts');
+  const dir = mkdtempSync(join(tmpdir(), 'desk-pic-'));
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
+  writeFileSync(join(dir, 'shot.png'), png);
+  const md = inlinePictures('Intro line.\n\n![The stage from inside](shot.png)\n', dir);
+  assert.match(md, /!\[The stage from inside\]\(data:image\/png;base64,/);
+  assert.throws(() => inlinePictures('![x](nope.png)', dir), /picture not found: nope\.png/);
+  const html = renderMarkdown(md);
+  assert.match(html, /<figure[^>]*><img src="data:image\/png;base64,[^"]+"[^>]*>.*<figcaption>The stage from inside<\/figcaption><\/figure>/s);
+  const outside = renderMarkdown('![x](https://example.com/a.png)');
+  assert.doesNotMatch(outside, /<img/, 'no picture is fetched from outside');
+  assert.match(outside, /Picture not attached/);
+  const stats = renderMarkdown('```stats\n7× | faster exports\n0 | lost frames\n```');
+  assert.match(stats, /class="stats"/);
+  assert.match(stats, /7×/);
+  assert.equal(accentFor('Research and answers'), accentFor('Research and answers'));
 });

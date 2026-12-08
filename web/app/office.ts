@@ -9,13 +9,16 @@ import { drawObject } from './decor.ts';
 import { drawProp, effect, type Effect } from './antics.ts';
 import type { Anim, Prop } from './whimsy.ts';
 import { gap, pickScene, REST, type AmbientContext, type Scene } from './ambience.ts';
-import { drawSign, LAYER, OUTSIDE, scene, type Sign } from './ambient-fx.ts';
+import { drawSign, drawTruck, LAYER, OUTSIDE, scene, type Sign } from './ambient-fx.ts';
+import { CALLS, CHATS, ORDERS, TRUCK_NAMES } from './outings.ts';
 import { Bubbles, type Answer, type AskInfo, type Speaker } from './bubbles.ts';
 import type { SceneObject } from '../../src/office/scene.ts';
 import { buildFloorPlan } from './floorplan.ts';
-import { drawFloorBase } from './hallway.ts';
-import { drawFlair, type FlairArt } from './flair.ts';
-import type { Flair } from './flair-kit.ts';
+import { drawFloorBase, pingPongTable } from './hallway.ts';
+import { drawFloorPattern, drawFlair, drawWallPattern, muralRect, type FlairArt } from './flair.ts';
+import { hasTheme, lum, PROP_SIZE, type Character, type Flair } from './flair-kit.ts';
+import { COCOA_LINES, petFrame, STAY_MS, STROLL_MS, tiredOne, VISIT_LINES, visitTo } from './pet.ts';
+import { drawThemedDesk, drawThemedLive, drawThemedSeat } from './themed-furniture.ts';
 
 type Graphics = import('pixi.js').Graphics;
 type Container = import('pixi.js').Container;
@@ -176,6 +179,11 @@ export class Office {
   private floor?: Floor;
   private handlers?: OfficeHandlers;
   private people = new Map<string, Person>();
+  // Rooms' walking helpers (pet.ts), by 'pet:<room id>': kept apart from the people, so outings,
+  // bubbles and cards never pick them up.
+  private pets = new Map<string, { p: Person; room: Room; next: number; out: boolean }>();
+  private busySince = new Map<string, number>(); // person id -> when they started working without a break
+  private helpedAt = new Map<string, number>(); // person id -> when a helper last brought them cocoa
   private colourOf = new Map<string, string>(); // person id -> shirt colour (their bubble's name tag)
   private bubbles?: Bubbles;
   private hallway?: Container; // people walking between rooms are drawn here, above every room
@@ -191,7 +199,6 @@ export class Office {
   private plan?: ReturnType<typeof buildFloorPlan>;
   private ground?: Container; // floor-level scenes (robot vacuum, tumbleweed), under the rooms
   private sky?: Container; // scenes that fly over everything
-  private ambientIn = 2000; // ms until the next scene
   private lastScene?: Scene;
   private restUntil = new Map<Scene, number>();
   // The camera: glides to whoever's busy or talking, then back to the whole floor.
@@ -219,13 +226,32 @@ export class Office {
     });
     this.app.ticker.add((tk) => this.animate(tk.deltaMS));
     document.addEventListener('visibilitychange', () => (document.hidden ? this.app.ticker.stop() : this.app.ticker.start()));
+    // A still office: no idle motion, and the floor redraws once a second unless someone
+    // walks, the camera glides or you pan or zoom.
+    for (const ev of ['pointerdown', 'pointermove', 'wheel'] as const) host.addEventListener(ev, () => this.wake(), { passive: true });
     // Day turns to night (and back): redraw in the other light.
     setInterval(() => {
       if (isNight() !== this.th.night) this.redraw();
     }, 60_000);
   }
 
-  // Draws the floor again where it is, keeping where the owner was looking and who was typing.
+  private wakeUntil = 0;
+  private ambientIn = 2000; // ms until the next little scene (animations on only)
+  // The animation switch (topbar): off keeps Tiny HQ still; on brings back blinking, bobbing,
+  // emblems, the sign, the little scenes around the building and the full frame rate.
+  animated = false;
+  setAnimated(on: boolean): void {
+    this.animated = on;
+    document.body.classList.toggle('animated', on);
+    this.wake();
+  }
+  // Full frame rate for a moment: something is about to move.
+  wake(ms = 1500): void {
+    this.wakeUntil = Math.max(this.wakeUntil, performance.now() + ms);
+    this.app.ticker.maxFPS = 0;
+  }
+
+  // Draws the floor again where it is, keeping where you were looking and who was typing.
   private redraw(): void {
     if (!this.floor || !this.handlers) return;
     const view = { x: this.world.x, y: this.world.y, s: this.world.scale.x };
@@ -247,6 +273,11 @@ export class Office {
     this.redraw();
   }
 
+  // A project's themed character, for its card face (glasses on or off with the room's look).
+  characterOf(path: string | undefined): Flair['character'] {
+    return path ? this.flair.get(path)?.character : undefined;
+  }
+
   get current(): Floor | undefined {
     return this.floor;
   }
@@ -261,6 +292,7 @@ export class Office {
     this.sign = undefined;
     this.world.removeChildren().forEach((c) => c.destroy({ children: true }));
     this.people.clear();
+    this.pets.clear();
     this.away.clear();
     this.pills.clear();
     this.screens.clear();
@@ -346,16 +378,21 @@ export class Office {
             : th.floors[Math.min(th.floors.length - 1, Math.floor(busy * th.floors.length))]!);
     const wall = room.style?.wall && /^#[0-9a-f]{6}$/i.test(room.style.wall) ? dim(parseInt(room.style.wall.slice(1), 16), th.night ? 0.45 : 1) : this.wallColour;
     const s = seed(room.id);
+    const darkWall = room.kind === 'project' && !!room.style?.wall && /^#[0-9a-f]{6}$/i.test(room.style.wall) && lum(room.style.wall) < 0.5; // a themed dark wall: the name turns light
 
     // Wooden floor: planks with staggered joints.
     g.rect(0, 0, w, h).fill(fill);
-    for (let y = WALL_H + 10, row = 0; y < h; y += 10, row++) {
-      g.rect(0, y, w, 1).fill({ color: th.plank, alpha: th.plankAlpha });
-      for (let x = ((row * 23 + s) % 64) - 64; x < w; x += 64) if (x > 0) g.rect(x, y - 10, 1, 10).fill({ color: th.plank, alpha: th.plankAlpha });
-    }
-    // Back wall with panelling, skirting and a shadow on the floor.
+    // A themed room (flair.floorPattern) draws its own pattern, faint, in the saved floor colour.
+    const accentOf = flair?.floorAccent ? dim(parseInt(flair.floorAccent.slice(1), 16), th.night ? 0.45 : 1) : 0x000000;
+    if (flair?.floorPattern && flair.floorPattern !== 'planks') drawFloorPattern(g, flair.floorPattern, accentOf, { w, h, wallH: WALL_H }, s);
+    else
+      for (let y = WALL_H + 10, row = 0; y < h; y += 10, row++) {
+        g.rect(0, y, w, 1).fill({ color: th.plank, alpha: th.plankAlpha });
+        for (let x = ((row * 23 + s) % 64) - 64; x < w; x += 64) if (x > 0) g.rect(x, y - 10, 1, 10).fill({ color: th.plank, alpha: th.plankAlpha });
+      }
+    // Back wall with panelling (or the theme's wall pattern), skirting and a shadow on the floor.
     g.rect(0, 0, w, WALL_H).fill(wall);
-    for (let x = 10; x < w; x += 12) g.rect(x, WALL_H - 18, 1, 14).fill(th.wallLine);
+    drawWallPattern(g, flair?.wallPattern ?? 'panels', accentOf, th.wallLine, { w, wallH: WALL_H }, s);
     g.rect(0, WALL_H - 4, w, 4).fill(th.trim);
     g.rect(0, WALL_H, w, 3).fill({ color: 0x000000, alpha: 0.12 });
     // Window on the back wall (bigger rooms): sky by day, a starry city by night.
@@ -393,8 +430,10 @@ export class Office {
     // The flair's emblem, plaque and effect, clear of the decor and the poster (furnishProject).
     if (flair) {
       const avoid = objects.map((o) => ({ x: o.x * TILE, y: o.y * TILE, w: o.w * TILE, h: o.h * TILE }));
-      if (room.w >= 7 && h - WALL_H > 120) avoid.push({ x: 14, y: WALL_H + 8, w: 26, h: 32 });
-      const art = drawFlair(flair, { w, h, wallH: WALL_H, seed: s, night: th.night, avoid });
+      const big = room.w >= 7 && h - WALL_H > 120;
+      const mural = big && flair.mural ? muralRect(WALL_H, w) : undefined;
+      if (big) avoid.push(mural ?? { x: 14, y: WALL_H + 8, w: 26, h: 32 });
+      const art = drawFlair(flair, { w, h, wallH: WALL_H, seed: s, night: th.night, avoid, ...(mural ? { mural } : {}) });
       if (art) {
         // One floor layer at index 0, so the people (put in at index 1) stay in front of it.
         const under = new PIXI.Container();
@@ -402,13 +441,14 @@ export class Office {
         under.addChild(g, art.c);
         c.addChildAt(under, 0);
         this.flairArt.push(art);
+        if (art.walker && room.kind === 'project') this.addPet(room, c, art.walker);
       }
     }
 
     // Name on the back wall.
     const label = new PIXI.Text({
       text: room.name,
-      style: { fontFamily: 'ui-rounded, system-ui, sans-serif', fontSize: 13, fontWeight: '800', fill: th.text },
+      style: { fontFamily: 'ui-rounded, system-ui, sans-serif', fontSize: 13, fontWeight: '800', fill: darkWall ? 0xf4efe6 : th.text },
     });
     label.position.set(11, 7);
     c.addChild(label);
@@ -433,7 +473,7 @@ export class Office {
           : room.kind === 'desk'
             ? 'Reports for you'
             : 'The manager · the whole office';
-    const subText = new PIXI.Text({ text: sub, style: { fontFamily: 'ui-rounded, system-ui, sans-serif', fontSize: 10, fill: th.muted } });
+    const subText = new PIXI.Text({ text: sub, style: { fontFamily: 'ui-rounded, system-ui, sans-serif', fontSize: 10, fill: darkWall ? 0xc9c3d4 : th.muted } });
     subText.position.set(11, 24);
     c.addChild(subText);
 
@@ -475,7 +515,15 @@ export class Office {
 
   // A desk monitor that's on while that person's Claude session is running.
   private screens = new Map<string, Graphics>();
-  private addScreen(id: string, c: Container, x: number, y: number): void {
+  private addScreen(id: string, c: Container, x: number, y: number, themed?: Flair): void {
+    if (themed?.furniture) {
+      const lit = new PIXI.Graphics();
+      drawThemedLive(lit, themed.furniture, x, y);
+      lit.visible = false;
+      c.addChild(lit);
+      this.screens.set(id, lit);
+      return;
+    }
     const glow = new PIXI.Graphics()
       .rect(x + 21, y - 14, 22, 12)
       .fill(this.th.screenOn)
@@ -557,18 +605,30 @@ export class Office {
     const recent = Date.now() - p.lastActive < 24 * 3600 * 1000;
     const w = room.w * TILE;
     const h = room.h * TILE;
-    const accent = RUGS[s % RUGS.length]!;
+    // A themed room (props, desk and character all written) swaps Tiny HQ desk, chair, plant and
+    // lamp for its own; any other room keeps them.
+    const fl = this.flair.get(p.path);
+    const themed = hasTheme(fl) ? fl : undefined;
+    const accent = themed?.floorAccent ? parseInt(themed.floorAccent.slice(1), 16) : RUGS[s % RUGS.length]!;
     const { x: deskX, y: deskY } = desksIn(room)[0]!;
+    if (themed?.lighting) {
+      const lc = parseInt(themed.lighting.slice(1), 16);
+      g.rect(0, WALL_H, w, h - WALL_H).fill({ color: lc, alpha: th.night ? 0.1 : 0.07 });
+      this.glow(g, deskX + TILE, deskY - 6, 70, lc, th.night ? 0.4 : 0.22);
+      this.glow(g, w * 0.2, WALL_H + 30, 40, lc, 0.18);
+      this.glow(g, w * 0.8, WALL_H + 30, 40, lc, 0.18);
+    }
     this.rug(g, deskX + TILE, deskY - 24, Math.min(w - 40, TILE * 4), Math.min(h - WALL_H - 16, 76), accent);
     if (th.night && recent) this.glow(g, deskX + TILE, deskY - 6, 58, th.screenOn, 0.3);
     // A poster on the wall-side of bigger rooms, a lamp by busy ones at night.
-    if (room.w >= 7 && h - WALL_H > 120) {
+    // (A themed room's mural, drawn with its flair, takes the poster's place.)
+    if (room.w >= 7 && h - WALL_H > 120 && !this.flair.get(p.path)?.mural) {
       g.rect(14, WALL_H + 8, 26, 32).fill(th.night ? 0x2a2f55 : 0xffffff);
       g.rect(17, WALL_H + 11, 20, 18).fill(RUGS[(s >> 3) % RUGS.length]!);
       g.circle(27, WALL_H + 20, 5).fill({ color: 0xffffff, alpha: 0.6 });
       g.rect(17, WALL_H + 32, 14, 2).fill(th.night ? 0x555577 : 0xcccccc);
     }
-    if (th.night && recent) {
+    if (th.night && recent && !themed) {
       this.glow(g, w - 26, h - 44, 34, 0xffd36b, 0.3);
       g.rect(w - 27, h - 40, 3, 22).fill(0x3a3346);
       g.poly([w - 35, h - 40, w - 17, h - 40, w - 21, h - 50, w - 31, h - 50]).fill(0xf2b544);
@@ -576,13 +636,18 @@ export class Office {
     }
     // The lead stands behind the desk (added to the room before the desk).
     if (room.lead) {
-      this.addPerson(`lead:${room.id}`, room.lead.name, room.lead.palette, darker(room.lead.palette.shirt), c, room, deskX + 14, deskY - 44, room.x * 7 + room.y * 3);
+      this.addPerson(`lead:${room.id}`, room.lead.name, room.lead.palette, darker(room.lead.palette.shirt), c, room, deskX + 14, deskY - 44, room.x * 7 + room.y * 3, themed?.character);
     }
     const front = new PIXI.Graphics();
-    this.desk(front, deskX, deskY, false, room.lead ? parseInt(room.lead.palette.shirt.slice(1), 16) : 0xffffff);
-    this.plant(front, 10, h - 44);
+    if (themed?.furniture) {
+      drawThemedDesk(front, themed.furniture, deskX, deskY);
+      drawThemedSeat(front, themed.furniture, deskX, deskY);
+    } else {
+      this.desk(front, deskX, deskY, false, room.lead ? parseInt(room.lead.palette.shirt.slice(1), 16) : 0xffffff);
+      this.plant(front, 10, h - 44);
+    }
     c.addChild(front);
-    this.addScreen(`lead:${room.id}`, c, deskX, deskY);
+    this.addScreen(`lead:${room.id}`, c, deskX, deskY, themed);
     const pill = this.modelPill(room.model ?? 'opus');
     this.pills.set(`lead:${room.id}`, pill);
     this.plate(c, room.lead ? room.lead.name : 'lead: hiring', w / 2, Math.min(h - 22, deskY + 44), accent, pill);
@@ -773,12 +838,84 @@ export class Office {
     c.addChild(pill);
   }
 
-  private addPerson(id: string, name: string, palette: { skin: string; hair: string; shirt: string }, tie: string, roomC: Container, room: Room, lx: number, ly: number, phase: number): Person {
-    const p = new Person({ id, name, palette, tie, home: { x: roomC.x + lx, y: roomC.y + ly }, homeParent: roomC, homeIndex: 1, phase });
+  private addPerson(id: string, name: string, palette: { skin: string; hair: string; shirt: string }, tie: string, roomC: Container, room: Room, lx: number, ly: number, phase: number, character?: Character): Person {
+    const p = new Person({ id, name, palette, tie, home: { x: roomC.x + lx, y: roomC.y + ly }, homeParent: roomC, homeIndex: 1, phase, ...(character ? { character } : {}) });
     this.people.set(id, p);
     this.colourOf.set(id, palette.shirt);
     void room;
     return p;
+  }
+
+  // A room's walking helper stands where its picture would be, drawn at 2x like a small cub.
+  private addPet(room: Room, c: Container, w: NonNullable<FlairArt['walker']>): void {
+    const grids = w.prop.frames.map((rows) => rows.map((row) => [...row].map((ch) => (ch === '.' ? null : (w.prop.palette[ch] ?? null)))));
+    const size = PROP_SIZE * 2;
+    const home = { x: c.x + w.at.x + (w.at.w - size) / 2, y: c.y + w.at.y + w.at.h - size };
+    const p = new Person({ id: `pet:${room.id}`, name: w.prop.name, palette: { skin: '#000000', hair: '#000000', shirt: '#000000' }, tie: '#000000', home, homeParent: c, homeIndex: 1, px: 2, pixels: (f) => petFrame(grids, f) });
+    this.pets.set(`pet:${room.id}`, { p, room, next: performance.now() + 60_000, out: false });
+  }
+
+  // Every few seconds (with the session poll): a helper whose lead or manager has worked a long
+  // while without a break takes them a cocoa; otherwise, now and then, it walks about its room.
+  private petRounds(now: number): void {
+    const hallway = this.hallway;
+    if (!hallway) return;
+    for (const pet of this.pets.values()) {
+      const { p, room } = pet;
+      if (pet.out || p.walking || p.root.destroyed) continue;
+      const lead = `lead:${room.id}`;
+      const who = tiredOne(['manager', lead], this.busySince, this.helpedAt, now);
+      const to = who === 'manager' ? this.manager : who ? this.people.get(who) : undefined;
+      const toRoom = who ? this.roomOf(who) : undefined;
+      if (who && to && toRoom) {
+        this.helpedAt.set(who, now);
+        pet.out = true;
+        const spot = { x: to.home.x + 36, y: to.home.y + 22 };
+        const there = toRoom === room ? [spot] : this.route(p.position, room, toRoom, spot);
+        p.walk(there, hallway, () => {
+          p.say(COCOA_LINES[Math.floor(Math.random() * COCOA_LINES.length)]!, STAY_MS - 3000);
+          setTimeout(() => {
+            if (p.root.destroyed) return;
+            const back = toRoom === room ? [] : this.route(p.position, toRoom, room, { x: p.home.x, y: p.home.y + 6 });
+            p.walkHome(back, hallway, () => {
+              pet.out = false;
+              pet.next = performance.now() + STROLL_MS[0];
+            });
+          }, STAY_MS);
+        });
+        continue;
+      }
+      if (now < pet.next) continue;
+      pet.out = true;
+      const T = TILE;
+      // Now and then a visit: over to another room, a hello, a moment there, then home.
+      const away = this.floor ? visitTo(this.floor.rooms, room.id, Math.random(), Math.random()) : undefined;
+      if (away) {
+        const spot = { x: (away.x + away.w / 2) * T - PROP_SIZE, y: (away.y + away.h) * T - 70 };
+        p.walk(this.route(p.position, room, away, spot), hallway, () => {
+          p.say(VISIT_LINES[Math.floor(Math.random() * VISIT_LINES.length)]!, STAY_MS - 3000);
+          setTimeout(() => {
+            if (p.root.destroyed) return;
+            p.walkHome(this.route(p.position, away, room, { x: p.home.x, y: p.home.y + 6 }), hallway, () => {
+              pet.out = false;
+              pet.next = performance.now() + STROLL_MS[0] + Math.random() * (STROLL_MS[1] - STROLL_MS[0]);
+            });
+          }, STAY_MS);
+        });
+        continue;
+      }
+      // A little walk about its own room, then back to its spot.
+      const spot = { x: (room.x + 1) * T + Math.random() * (room.w - 3) * T, y: room.y * T + WALL_H + 20 + Math.random() * Math.max(10, room.h * T - WALL_H - 70) };
+      p.walk([spot], hallway, () => {
+        setTimeout(() => {
+          if (p.root.destroyed) return;
+          p.walkHome([], hallway, () => {
+            pet.out = false;
+            pet.next = performance.now() + STROLL_MS[0] + Math.random() * (STROLL_MS[1] - STROLL_MS[0]);
+          });
+        }, 6000);
+      });
+    }
   }
 
   private drawManager(x: number, y: number, palette: { skin: string; hair: string; shirt: string }, handlers: OfficeHandlers): Person {
@@ -811,7 +948,13 @@ export class Office {
       const was = p.typing;
       p.typing = (this.busyUntil.get(id) ?? 0) > now;
       if (was && !p.typing) this.sparkle(id); // finished
+      if (!p.typing) this.busySince.delete(id);
+      else if (!this.busySince.has(id)) this.busySince.set(id, now);
     }
+    // Your manager's figure isn't one of this.people, but a helper looks after it too.
+    if ((this.busyUntil.get('manager') ?? 0) <= now) this.busySince.delete('manager');
+    else if (!this.busySince.has('manager')) this.busySince.set('manager', now);
+    this.petRounds(now);
     this.wasBusy = new Set(Object.entries(busy).filter(([, st]) => st === 'busy').map(([id]) => id));
     // Monitors are on wherever a session is running, working or waiting.
     for (const [id, screen] of this.screens) if (!screen.destroyed) screen.visible = id in busy;
@@ -890,6 +1033,319 @@ export class Office {
         });
       }, i * 2500);
     });
+  }
+
+  // A table tennis match (manager/pingpong, src/team/pingpong.ts): two idle people walk to the
+  // table in the recreation corner, rally for about 40 seconds (the ball arcs and bounces,
+  // paddles swing, now and then a point), then walk back. Returns whether a match started.
+  // `quiet`: started by the floor itself (outings.ts), so the camera stays where you left it.
+  tableTennis(players?: string[], quiet = false): boolean {
+    const zone = this.plan?.zones.find((z) => z.kind === 'recreation');
+    if (!zone || !this.hallway || !this.floor) return false;
+    const hallway = this.hallway;
+    const idle = (id: string) => {
+      const p = this.people.get(id);
+      return !!p && !p.walking && !p.typing && this.isFree(id) && this.roomOf(id)?.kind === 'project';
+    };
+    // Players the match was called for (manager/pingpong) come even while their room is working: the
+    // call is someone asking to watch them play, and a room that's chatting is never idle for long.
+    const called = (id: string) => {
+      const p = this.people.get(id);
+      return !!p && !p.walking && this.roomOf(id)?.kind === 'project';
+    };
+    const picks = (players ?? []).filter(called);
+    const rest = [...this.people.keys()].filter((id) => id.startsWith('lead:') && idle(id) && !picks.includes(id));
+    while (picks.length < 2 && rest.length) picks.push(rest.splice(Math.floor(Math.random() * rest.length), 1)[0]!);
+    if (picks.length < 2) return false;
+    // The corner as a room the corridors can reach: its door on the side of the nearest lane.
+    const lanes = this.floor.rooms.map((r) => r.corridorY ?? r.y + r.h + 0.5);
+    const below = zone.y + zone.h;
+    const lane = lanes.reduce((best, l) => (Math.min(Math.abs(l - below), Math.abs(l - zone.y)) < Math.min(Math.abs(best - below), Math.abs(best - zone.y)) ? l : best), lanes[0] ?? below + 0.5);
+    const doorY = Math.abs(lane - below) <= Math.abs(lane - zone.y) ? below : zone.y;
+    const corner = { id: 'recreation', name: 'Table tennis', kind: 'lounge', x: zone.x, y: zone.y, w: zone.w, h: zone.h, door: { x: zone.x + zone.w / 2, y: doorY }, corridorY: lane } as unknown as Room;
+    const t = pingPongTable(zone);
+    const SPRITE_W = 36;
+    const footY = t.y + t.h / 2 - 44; // feet level with the middle of the table
+    const ends: [Point, Point] = [
+      // At the table's ends, but never past the corner's edge (onto the next room's wall).
+      { x: Math.max(zone.x * TILE + 4, t.x - SPRITE_W - 2), y: footY },
+      { x: Math.min((zone.x + zone.w) * TILE - SPRITE_W - 4, t.x + t.w + 2), y: footY },
+    ];
+    const ps = picks.map((id) => this.people.get(id)!);
+    const opener = ['🏓 Fancy a game?', '🏓 Best of three?', '🏓 Loser buys coffee.'];
+    const reply = ['🏓 You’re on.', '🏓 Go easy on me.', '🏓 I’ve been practising.'];
+    this.sayAs(picks[0]!, opener[Math.floor(Math.random() * opener.length)]!, 5000);
+    setTimeout(() => this.sayAs(picks[1]!, reply[Math.floor(Math.random() * reply.length)]!, 5000), 1200);
+    if (!quiet) this.focus(picks[0]!);
+    let arrived = 0;
+    const goHome = (i: number) => {
+      const p = ps[i]!;
+      const id = picks[i]!;
+      const home = this.roomOf(id);
+      if (p.root.destroyed || p.walking || this.away.get(id) !== corner || !home) return;
+      p.walkHome(this.route(p.position, corner, home, { x: p.home.x, y: p.home.y + 6 }), hallway, () => this.away.delete(id));
+    };
+    ps.forEach((p, i) => {
+      const id = picks[i]!;
+      const home = this.away.get(id) ?? this.roomOf(id)!;
+      p.walk(this.route(p.position, home, corner, ends[i]!), hallway, () => {
+        this.away.set(id, corner);
+        p.face(i === 0 ? 1 : -1);
+        if (++arrived === 2) this.rally(t, ps, picks, () => [0, 1].forEach((k) => setTimeout(() => goHome(k), k * 700)));
+      });
+    });
+    this.wake(4000);
+    return true;
+  }
+
+  // The food truck (outings.ts): it drives up the street outside, parks beside the sign and opens
+  // its hatch; one to four idle people walk out of the front door, queue, order, and walk back to
+  // their desks with a takeaway bag; then the truck drives off. Returns whether it came.
+  foodTruck(): boolean {
+    if (!this.floor || !this.ground || !this.hallway || this.ground.destroyed) return false;
+    const hallway = this.hallway;
+    const idle = (id: string) => {
+      const p = this.people.get(id);
+      return !!p && !p.walking && !p.typing && this.isFree(id) && !this.away.has(id) && this.roomOf(id)?.kind === 'project';
+    };
+    const pool = [...this.people.keys()].filter((id) => id.startsWith('lead:') && idle(id));
+    const buyers: string[] = [];
+    const want = 1 + Math.floor(Math.random() * 4);
+    while (buyers.length < want && pool.length) buyers.push(pool.splice(Math.floor(Math.random() * pool.length), 1)[0]!);
+    if (!buyers.length) return false;
+
+    const T = TILE;
+    const W = this.floor.width * T;
+    const doorCx = (this.floor.door.x + 1) * T;
+    // Park clear of the sign (about 400 px wide over the door), on whichever side has room.
+    const parkX = doorCx + 300 + 80 < W ? doorCx + 300 : Math.max(90, doorCx - 300);
+    const roadY = -36; // the truck's wheels on the road, just above the kerb
+    const truck = drawTruck(TRUCK_NAMES[Math.floor(Math.random() * TRUCK_NAMES.length)]!, this.th.night);
+    this.ground.addChild(truck.c);
+    const DRIVE = 5000;
+    const STAY = 75_000;
+    const MS = DRIVE * 2 + STAY;
+    const fromX = -180;
+    const toX = W + 180;
+    let opened = false;
+    let closed = false;
+    const ease = (u: number) => 1 - (1 - u) * (1 - u);
+    const e: Effect = {
+      c: truck.c,
+      ms: MS,
+      t: 0,
+      step: () => {
+        let x: number;
+        if (e.t < DRIVE) x = fromX + (parkX - fromX) * ease(e.t / DRIVE);
+        else if (e.t < DRIVE + STAY) x = parkX;
+        else {
+          const u = (e.t - DRIVE - STAY) / DRIVE;
+          x = parkX + (toX - parkX) * u * u;
+        }
+        if (!opened && e.t >= DRIVE) {
+          opened = true;
+          truck.open(true);
+        }
+        if (!closed && e.t >= DRIVE + STAY) {
+          closed = true;
+          truck.open(false);
+        }
+        truck.c.position.set(Math.round(x), roadY + (e.t < DRIVE || e.t > DRIVE + STAY ? Math.round(Math.sin(e.t / 60)) : 0));
+        truck.wheels(x / 10);
+        truck.c.alpha = Math.min(1, e.t / 600, (MS - e.t) / 600);
+      },
+    };
+    e.step(0);
+    this.fx.push(e);
+
+    // The street as a room the corridors reach through the front door (route() walks out of a
+    // room's door and in through the next one's; this one's "inside" is the pavement).
+    const street = { id: 'street', name: 'Outside', kind: 'lounge', x: this.floor.door.x, y: -2, w: 2, h: 2, door: { x: this.floor.door.x + 1, y: 0 }, corridorY: 0.5 } as unknown as Room;
+    const hatch = parkX + truck.hatchX;
+    const spot = (i: number): Point => ({ x: hatch - 18 - i * 34, y: -50 });
+    const callAt = 1200 + Math.random() * 1500;
+    setTimeout(() => this.sayAs(buyers[0]!, CALLS[Math.floor(Math.random() * CALLS.length)]!, 4500), DRIVE + callAt);
+    const orders = [...ORDERS].sort(() => Math.random() - 0.5);
+    let served = 0; // the queue moves up as each is served
+    buyers.forEach((id, i) => {
+      setTimeout(() => {
+        const p = this.people.get(id);
+        const home = this.roomOf(id);
+        if (!p || !home || p.root.destroyed || p.walking || p.typing || this.away.has(id)) return;
+        this.away.set(id, street);
+        p.walk(this.route(p.position, home, street, spot(i)), hallway, () => {
+          // Served in arrival order: wait for the ones ahead, then order, take the bag, go back.
+          const order = () => {
+            if (p.root.destroyed || this.away.get(id) !== street) return;
+            this.sayAs(id, orders[i % orders.length]!, 3500);
+            setTimeout(() => {
+              if (p.root.destroyed || this.away.get(id) !== street) return;
+              served++;
+              this.giveProp(id, 'takeaway');
+              p.walkHome(this.route(p.position, street, home, { x: p.home.x, y: p.home.y + 6 }), hallway, () => this.away.delete(id));
+            }, 3800);
+          };
+          const wait = () => (served >= i || e.t > DRIVE + STAY - 4000 ? order() : setTimeout(wait, 400));
+          wait();
+        });
+      }, DRIVE + callAt + i * 2200);
+    });
+    this.wake(4000);
+    return true;
+  }
+
+  // A coffee break the floor starts itself (outings.ts): two or three idle people walk to the
+  // coffee room, take a mug, have a short canned chat by the table, and walk back with it. No
+  // model and no news line: passing bubbles only. Returns whether it started.
+  coffeeChat(): boolean {
+    const lounge = this.floor?.rooms.find((r) => r.kind === 'lounge');
+    if (!lounge || !this.hallway) return false;
+    const hallway = this.hallway;
+    const idle = (id: string) => {
+      const p = this.people.get(id);
+      return !!p && !p.walking && !p.typing && this.isFree(id) && !this.away.has(id) && this.roomOf(id)?.kind === 'project';
+    };
+    const pool = [...this.people.keys()].filter((id) => id.startsWith('lead:') && idle(id));
+    const ids: string[] = [];
+    const want = 2 + Math.floor(Math.random() * 2);
+    while (ids.length < want && pool.length) ids.push(pool.splice(Math.floor(Math.random() * pool.length), 1)[0]!);
+    if (ids.length < 2) return false;
+    const chat = CHATS[Math.floor(Math.random() * CHATS.length)]!;
+    let arrived = 0;
+    const back = (id: string, k: number) =>
+      setTimeout(() => {
+        const p = this.people.get(id);
+        const home = this.roomOf(id);
+        if (!p || !home || p.root.destroyed || p.walking || this.away.get(id) !== lounge) return;
+        p.walkHome(this.route(p.position, lounge, home, { x: p.home.x, y: p.home.y + 6 }), hallway, () => this.away.delete(id));
+      }, k * 900);
+    const talk = () => {
+      chat.forEach((line, k) => setTimeout(() => {
+        const id = ids[k % ids.length]!;
+        if (this.away.get(id) === lounge) this.sayAs(id, line, 3600);
+      }, 800 + k * 3800));
+      setTimeout(() => ids.forEach((id, k) => back(id, k)), 800 + chat.length * 3800 + 4000);
+    };
+    ids.forEach((id, i) => {
+      const p = this.people.get(id)!;
+      const home = this.roomOf(id)!;
+      const spot = { x: (lounge.x + 2 + i * 2.2) * TILE, y: (lounge.y + lounge.h - 1.6) * TILE };
+      setTimeout(() => {
+        if (p.root.destroyed || p.walking || p.typing) return;
+        this.away.set(id, lounge);
+        p.walk(this.route(p.position, home, lounge, spot), hallway, () => {
+          if (this.away.get(id) !== lounge) return;
+          this.giveProp(id, 'mug');
+          p.face(i === 0 ? 1 : -1);
+          if (++arrived === ids.length) talk();
+        });
+      }, i * 1500);
+    });
+    // Whoever didn't make it (called away on the way): the rest still chat after a while.
+    setTimeout(() => {
+      if (arrived > 0 && arrived < ids.length) {
+        arrived = ids.length;
+        talk();
+      }
+    }, 45_000);
+    this.wake(4000);
+    return true;
+  }
+
+  // A prop by someone's feet for a few minutes, going where they go (as in happen()).
+  private giveProp(id: string, prop: Prop): void {
+    const p = this.people.get(id);
+    if (!p || p.root.destroyed) return;
+    this.props.get(id)?.g.destroy();
+    const g = drawProp(prop);
+    g.position.set(-10, 50);
+    g.alpha = 0;
+    p.root.addChild(g);
+    this.props.set(id, { g, until: performance.now() + 3 * 60_000 });
+  }
+
+  // The rally itself, played as one of the floor's moves (this.fx) so the frame rate keeps up.
+  private rally(t: { x: number; y: number; w: number; h: number }, ps: Person[], ids: string[], done: () => void): void {
+    const MS = 40_000;
+    const SHOT = 900; // ms per crossing
+    const c = new PIXI.Container();
+    this.hallway!.addChild(c);
+    const shadow = new PIXI.Graphics().ellipse(0, 0, 3, 1.5).fill({ color: 0x000000, alpha: 0.28 });
+    const ball = new PIXI.Graphics().circle(0, 0, 2.5).fill(0xfdfaf3).circle(0, 0, 2.5).stroke({ color: 0xd9a33f, width: 0.8 });
+    const paddle = (colour: number) => {
+      const g = new PIXI.Graphics();
+      g.rect(-1.5, 0, 3, 7).fill(0x8a5a33);
+      g.circle(0, -4, 5.5).fill(colour);
+      return g;
+    };
+    const pads = [paddle(0xb8443e), paddle(0x2a2636)];
+    const midY = t.y + t.h / 2;
+    pads[0]!.position.set(t.x - 4, midY - 2);
+    pads[1]!.position.set(t.x + t.w + 4, midY - 2);
+    c.addChild(shadow, ball, ...pads);
+    const score = [0, 0];
+    let shot = 0; // which crossing we're on
+    let missAt = 5 + Math.floor(Math.random() * 5); // this crossing goes long: a point
+    let lane = [midY + (Math.random() - 0.5) * t.h * 0.6, midY + (Math.random() - 0.5) * t.h * 0.6];
+    let over = false;
+    const finish = (e: Effect) => {
+      if (over) return;
+      over = true;
+      e.t = e.ms; // the floor's move list tidies it away next frame
+      const a = score[0]!;
+      const b = score[1]!;
+      const w = a === b ? -1 : a > b ? 0 : 1;
+      if (w >= 0) this.sayAs(ids[w]!, `🏓 ${Math.max(a, b)}–${Math.min(a, b)}. Good game!`, 6000);
+      else this.sayAs(ids[0]!, `🏓 ${a}–${b}. A draw, rematch later.`, 6000);
+      setTimeout(done, 2500);
+    };
+    const e: Effect = {
+      c,
+      ms: MS + 5000,
+      t: 0,
+      step: () => {
+        if (over) return;
+        // Someone was called away mid-match (a message to deliver): the match stops there.
+        if (ps.some((p) => p.root.destroyed || p.walking)) return finish(e);
+        if (e.t >= MS) return finish(e);
+        const n = Math.floor(e.t / SHOT);
+        if (n !== shot) {
+          shot = n;
+          if (shot === missAt + 1) {
+            // The point: the hitter of the long ball wins it.
+            const winner = (missAt % 2 === 0 ? 0 : 1) as 0 | 1;
+            score[winner]!++;
+            const cheers = ['🏓 Yes!', '🏓 Point!', '🏓 Too good.', '🏓 Unreturnable.'];
+            this.sayAs(ids[winner]!, `${cheers[Math.floor(Math.random() * cheers.length)]} ${score[winner]}–${score[1 - winner]}`, 2200);
+            missAt = shot + 4 + Math.floor(Math.random() * 6);
+          }
+          lane = [lane[1]!, midY + (Math.random() - 0.5) * t.h * 0.6];
+        }
+        const u = (e.t % SHOT) / SHOT;
+        const fromLeft = shot % 2 === 0;
+        const x0 = fromLeft ? t.x - 2 : t.x + t.w + 2;
+        const x1 = fromLeft ? t.x + t.w + 2 : t.x - 2;
+        const long = shot === missAt; // sails past the other end
+        const span = long ? 1.35 : 1;
+        const x = x0 + (x1 - x0) * u * span;
+        const y = lane[0]! + (lane[1]! - lane[0]!) * u;
+        // Up over the net, a bounce on the far half, up again to the paddle.
+        const h = u < 0.72 ? 16 * Math.sin((Math.PI * u) / 0.72) : 9 * Math.sin((Math.PI * (u - 0.72)) / 0.28);
+        ball.position.set(x, y - 6 - h);
+        shadow.position.set(x, y);
+        const offTable = long && u > 0.75;
+        ball.alpha = offTable ? Math.max(0, 1 - (u - 0.75) * 4) : 1;
+        shadow.alpha = offTable ? 0 : 1;
+        // Paddles: a quick swing as the ball arrives, tracking the ball's line between shots.
+        pads.forEach((pd, i) => {
+          const hitting = (i === 0) === fromLeft ? 1 - Math.min(1, u * 6) : 0; // just struck it
+          const meeting = (i === 0) !== fromLeft && !long ? Math.max(0, (u - 0.85) / 0.15) : 0;
+          pd.rotation = (i === 0 ? 1 : -1) * (hitting * 0.9 - meeting * 0.5);
+          pd.y += ((i === ((fromLeft ? 1 : 0)) ? lane[1]! : lane[0]!) - 4 - pd.y) * 0.08;
+        });
+      },
+    };
+    this.fx.push(e);
   }
 
   // Whose room: the manager's office, a project lead's room, or a staff member's (src/office/layout.ts STAFF).
@@ -1103,8 +1559,16 @@ export class Office {
 
   private animate(dt: number): void {
     this.t += dt;
-    for (const p of this.people.values()) p.tick(dt, this.t);
-    for (const a of this.flairArt) a.tick(dt, this.t);
+    let moving = false;
+    for (const p of this.people.values()) {
+      p.tick(dt, this.t, !this.animated);
+      if (p.moving) moving = true;
+    }
+    for (const { p } of this.pets.values()) {
+      p.tick(dt, this.t, !this.animated);
+      if (p.moving) moving = true;
+    }
+    if (this.animated) for (const a of this.flairArt) a.tick(dt, this.t);
     // Sparkles fly out and fade.
     this.sparks = this.sparks.filter((sp) => {
       sp.life -= dt;
@@ -1155,10 +1619,18 @@ export class Office {
         }
       }
     }
-    this.sign?.tick(dt, this.t);
-    if (this.tabMark && !this.tabMark.destroyed) this.tabMark.children[0]!.alpha = 0.7 + 0.3 * Math.sin(this.t / 450);
-    this.ambience(dt);
     this.bubbles?.tick(dt);
+    if (this.animated) {
+      this.sign?.tick(dt, this.t);
+      if (this.tabMark && !this.tabMark.destroyed) this.tabMark.children[0]!.alpha = 0.7 + 0.3 * Math.sin(this.t / 450);
+      this.ambience(dt);
+      this.app.ticker.maxFPS = 0;
+      return;
+    }
+    // Still: emblems, the sign, the chat-tab ring and the little scenes around the building stay still.
+    const fading = [...this.props.values()].some((pr) => pr.g.alpha > 0 && pr.g.alpha < 1);
+    const active = moving || fading || this.cam !== null || this.fx.length > 0 || this.sparks.length > 0 || performance.now() < this.wakeUntil;
+    this.app.ticker.maxFPS = active ? 0 : 1;
   }
 
   // The next free little scene around the building, when its time comes (ambience.ts picks it).
@@ -1302,6 +1774,16 @@ export class Office {
         }
       }
     };
+    // A tap on the floor opens a card or the desk at once, on pointerup. The phone then sends its own
+    // click for that tap, which would land on whatever just opened under the finger (the desk's top
+    // report, say). The floor needs no clicks, so a touch that ends on it sends none.
+    host.addEventListener(
+      'touchend',
+      (e) => {
+        if ((e.target as HTMLElement).tagName === 'CANVAS' && e.cancelable) e.preventDefault();
+      },
+      { passive: false },
+    );
     window.addEventListener('pointerup', lift);
     window.addEventListener('pointercancel', lift);
     this.app.stage.eventMode = 'static';

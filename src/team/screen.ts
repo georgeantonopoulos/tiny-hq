@@ -4,7 +4,7 @@
 // `manager/screen off`, and the office turns it off once its time is up (30 minutes by default), or
 // if it is running without anyone having turned it on. When it is off, `peekaboo` runs in the room's
 // own process, which has no permission, so it fails safely.
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { SCREEN_LABEL } from '../daemon/launchd.ts';
@@ -181,4 +181,80 @@ export function clearLastInput(path: string): void {
 export function writeLastInput(path: string, at = Date.now()): void {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   writeFileSync(path, `${at}\n`, { mode: 0o600 });
+}
+
+// Peekaboo's bridge refuses a click, type or other input that names a window (`--window-id N`)
+// with a bare "PeekabooBridgeErrorEnvelope error 1", while the same command without it works. A
+// snapshot already knows its window, and coordinates are screen coordinates, so Tiny HQ drops
+// the flag rather than let the room fall back to a tool that prompts the owner.
+export function bridgeSafeArgs(args: string[]): { args: string[]; dropped: boolean } {
+  const out: string[] = [];
+  let dropped = false;
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i] ?? '';
+    if (a === '--window-id') { dropped = true; i++; continue; }
+    if (a.startsWith('--window-id=')) { dropped = true; continue; }
+    out.push(a);
+  }
+  return { args: out, dropped };
+}
+
+// A click meant for one app can land in whatever window sits in front of it. Clicks and keys now go only to an app the room names with --app, and only while that
+// app is the one in front; otherwise nothing is pressed. These verbs aim at a spot or the focused field.
+export const AIMED_VERBS = ['click', 'type', 'press', 'hotkey', 'scroll', 'move', 'drag', 'swipe', 'paste'];
+
+export function targetApp(args: string[]): string | undefined {
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i] ?? '';
+    if (a === '--app') return args[i + 1]?.trim() || undefined;
+    if (a.startsWith('--app=')) return a.slice(6).trim() || undefined;
+  }
+  return undefined;
+}
+
+// The bridge refuses input that names a target (`--app`, `--window-title`) with the same bare
+// "PeekabooBridgeErrorEnvelope error 1" as `--window-id`. Tiny HQ has already brought the app forward and checked it, so the
+// target is left out of what peekaboo gets and the click goes to the front app.
+export function withoutTarget(args: string[]): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i] ?? '';
+    if (a === '--app' || a === '--window-title') { i++; continue; }
+    if (a.startsWith('--app=') || a.startsWith('--window-title=')) continue;
+    out.push(a);
+  }
+  return out;
+}
+
+export type FrontApp = { name: string; bundle?: string };
+
+// lsappinfo's answer for the front app: `"Google Chrome" ASN:... (in front)`, then `bundleID="com.google.Chrome"`.
+export function parseFront(out: string): FrontApp | undefined {
+  const name = /^"([^"]+)"/m.exec(out)?.[1];
+  if (!name) return undefined;
+  return { name, bundle: /bundleID="([^"]+)"/.exec(out)?.[1] };
+}
+
+export function isFront(target: string, front: FrontApp | undefined): boolean {
+  if (!front) return false;
+  const t = target.toLowerCase().replace(/\.app$/, '');
+  return front.name.toLowerCase() === t || front.bundle?.toLowerCase() === t;
+}
+
+export function frontApp(): FrontApp | undefined {
+  const asn = spawnSync('lsappinfo', ['front'], { encoding: 'utf8' }).stdout?.trim();
+  if (!asn) return undefined;
+  return parseFront(spawnSync('lsappinfo', ['info', '-only', 'name', '-only', 'bundleid', asn], { encoding: 'utf8' }).stdout ?? '');
+}
+
+// Bring the named app forward (by name, or by bundle id when it has dots), then say whether it is in front.
+export async function bringForward(target: string): Promise<boolean> {
+  if (isFront(target, frontApp())) return true;
+  const byBundle = target.includes('.') && !target.toLowerCase().endsWith('.app');
+  spawnSync('open', [byBundle ? '-b' : '-a', target], { stdio: 'ignore' });
+  for (let i = 0; i < 12; i++) {
+    await new Promise((r) => setTimeout(r, 250));
+    if (isFront(target, frontApp())) return true;
+  }
+  return false;
 }

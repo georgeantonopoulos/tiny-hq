@@ -62,6 +62,13 @@ export function drawProp(kind: Prop): Graphics {
     case 'papers':
       for (let i = 0; i < 4; i++) g.rect(-9 + (i % 2), -4 - i * 3, 18, 3).fill(i % 2 ? 0xf4f1ea : 0xfdfaf3).stroke({ color: 0xc9c3b8, width: 0.5 });
       break;
+    case 'takeaway': // a brown paper bag from the food truck, top folded over, steam rising
+      g.rect(-7, -15, 14, 15).fill(0xc79a63);
+      g.rect(-7, -15, 14, 3).fill(0xa97d4a);
+      g.rect(-3, -9, 6, 4).fill(0xe05a5a);
+      g.moveTo(-2, -18).bezierCurveTo(-4, -21, 0, -23, -2, -26).stroke({ color: 0xffffff, width: 1, alpha: 0.6 });
+      g.moveTo(3, -18).bezierCurveTo(1, -21, 5, -23, 3, -26).stroke({ color: 0xffffff, width: 1, alpha: 0.6 });
+      break;
   }
   return g;
 }

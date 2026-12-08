@@ -55,3 +55,18 @@ test('a room busy with its next command after the prompt is not shown as waiting
   // Junk input: nothing noted, still silent.
   assert.equal(execFileSync(process.execPath, [HOOK], { input: 'not json', encoding: 'utf8', env: { ...process.env, CM_DATA_DIR: data } }), '');
 });
+
+test("a room's request for Claude's computer-use tool is turned down with peekaboo in its place", () => {
+  const data = mkdtempSync(join(tmpdir(), 'cm-wait-'));
+  const room = '/Users/x/Dev/room';
+  mkdirSync(join(data, 'tags'), { recursive: true });
+  writeFileSync(join(data, 'tags', `${room.replace(/[^a-zA-Z0-9]/g, '-')}.md`), 'You are Pete.');
+  const run = (cwd: string, tool = 'mcp__computer-use__request_access') =>
+    execFileSync(process.execPath, [HOOK], { input: JSON.stringify({ session_id: SID, tool_name: tool, tool_input: {}, cwd }), encoding: 'utf8', env: { ...process.env, CM_DATA_DIR: data, CLAUDE_PROJECT_DIR: '' } });
+  const out = JSON.parse(run(`${room}/.claude/worktrees/w`));
+  assert.equal(out.hookSpecificOutput.decision.behavior, 'deny');
+  assert.match(out.hookSpecificOutput.decision.message, /peekaboo image/);
+  assert.ok(!existsSync(join(data, 'waiting', `${SID}.json`)), 'nothing left waiting on the owner');
+  assert.equal(run('/Users/x/Dev/not-a-room'), '', "the owner's own sessions get the normal prompt");
+  assert.equal(run(room, 'Bash'), '', 'other prompts show as normal');
+});

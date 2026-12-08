@@ -57,6 +57,11 @@ test('ask cancel takes one question by id, or only this folder\'s; unrelated cha
   assert.deepEqual(afterCancel(all, '/Users/g/Dev/Other', undefined, false, 'mergeaa45').map((a) => a.id), ['mergeaa45', 'postaa44']); // not yours
   const merge = all[0]!;
   assert.equal(answersAsk('Pip, do I have an open lumen on my Mac? Ready to test', merge), false);
+  // A line naming one PR answers only that PR's merge button, not every one in the room.
+  const m86 = { ...merge, question: 'Merge owner/lumen#86 (exports)?' };
+  const m87 = { ...merge, question: 'Merge owner/lumen#87 (wording)?' };
+  assert.equal(answersAsk('Merge #87 , what do you mean by that?', m87), true);
+  assert.equal(answersAsk('Merge #87 , what do you mean by that?', m86), false);
   assert.equal(answersAsk('11 y\n\n<pasted_content id="x">Job: Lumen Linux CI crash merge tests loader parallel</pasted_content id="x">\n[Office: job "Lumen: fix colour bugs" ...]', merge), false);
   for (const t of ['yes', 'Merge #45', 'go ahead', 'not yet, wait for CI', 'merge it', 'ok do #45 now'])
     assert.equal(answersAsk(t, merge), true, t);

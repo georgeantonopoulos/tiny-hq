@@ -14,7 +14,8 @@ import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 
 export const PASS_TTL_MS = 2 * 60 * 60_000;
-export const CLICK_WINDOW_MS = 10 * 60_000; // after typing approved text on a site, one Post click in that tab
+export const CLICK_WINDOW_MS = 10 * 60_000; // after typing approved text on a site, the first Post click in that tab
+export const FINISH_WINDOW_MS = 5 * 60_000; // from that first click, more clicks in that tab
 
 export const approvalsPath = (dataDir = process.env.CM_DATA_DIR ?? join(homedir(), '.tiny-hq')) => join(dataDir, 'post-approvals.json');
 
@@ -46,7 +47,7 @@ export function normTarget(t) {
     return '';
   }
 }
-const isRepoTarget = (t) => /^[a-z0-9-]+\/[\w.-]+(#\d+)?$/.test(t) || t.startsWith('deploy:') || t.startsWith('device:');
+const isRepoTarget = (t) => /^[a-z0-9-]+\/[\w.-]+(#\d+)?$/.test(t) || t.startsWith('deploy:') || t.startsWith('release:') || t.startsWith('device:');
 // A pass's target against where the post actually goes: a PR, issue or repo exactly; a site page, or
 // a page under it, with the same query (a thread's ?id=1 is not ?id=2). A pass with no target (from before targets existed) goes nowhere.
 export function sameTarget(pass, actual) {
@@ -199,15 +200,61 @@ export function recordDeploy(project, commit, now = Date.now(), path = baselines
 }
 
 // The Post click after typing approved text: only in the same session, tab and site, within a few
-// minutes, and only once.
+// minutes. From the first click, clicks in that tab pass for 5 minutes: an open suggestion list can
+// catch the one click, and nothing but the approved text and file is in the box.
 // A pass approved with a file posts only once that file has gone up in the same tab, so the text
 // never goes out alone under a pass approved with a video.
 export function useClick(session, tab, site, now = Date.now(), path = approvalsPath()) {
   return locked(path, () => {
     const list = loadPasses(path);
-    const i = list.findIndex((p) => p.usedAt && !p.clicked && p.session === String(session ?? '') && p.tab === String(tab) && p.site === String(site) && now - p.usedAt < CLICK_WINDOW_MS && (!p.media || (p.uploaded && p.uploadSession === p.session && p.uploadTab === p.tab)));
+    const i = list.findIndex((p) => p.usedAt && (p.clicked ? now - p.clicked < FINISH_WINDOW_MS : now - p.usedAt < CLICK_WINDOW_MS) && p.session === String(session ?? '') && p.tab === String(tab) && p.site === String(site) && (!p.media || (p.uploaded && p.uploadSession === p.session && p.uploadTab === p.tab)));
     if (i < 0) return false;
-    list[i] = { ...list[i], clicked: now };
+    if (!list[i].clicked) {
+      list[i] = { ...list[i], clicked: now };
+      save(path, list);
+    }
+    return true;
+  });
+}
+
+// An approved text of several lines typed one line at a time, with Shift+Enter between: some chat
+// sites send on a plain Enter, and the browser's typing turns each line break into one, so a 7-line
+// post would go out as 7 messages. Each line must be the next line of an unused pass's text, in one
+// tab, on the approved page, from the room that asked; a Shift+Enter is let through only between lines.
+// The last line spends the pass like typing it whole, so the Post click follows as usual. Clicks into
+// the box are refused once a line is in (`useFocusClick`), so part of the text can't be sent.
+// Lines as the owner saw them, blank ones kept (a blank line is one more Shift+Enter). `lineAt` is the
+// line the cursor is on, `lineDone` whether it has been typed, `lines` how many have been.
+const linesOf = (t) => String(t ?? '').replace(/\r\n?/g, '\n').trim().split('\n').map((l) => norm(l));
+export function useLine(text, session, now = Date.now(), path = approvalsPath(), cwd, where, page) {
+  const line = String(text ?? '');
+  if (!where || /[\r\n]/.test(line) || norm(line) === '') return false;
+  return locked(path, () => {
+    const list = loadPasses(path);
+    const s = String(session ?? '');
+    const t = String(where.tab);
+    const base = (p) => !p.usedAt && !p.act && !p.uploaded && p.expires > now && passHere(cwd, p) && sameTarget(p.target, page) && linesOf(p.text).length > 1;
+    let i = list.findIndex((p) => base(p) && p.lineSession === s && p.lineTab === t && !p.lineDone && linesOf(p.text)[p.lineAt] === norm(line));
+    if (i < 0) i = list.findIndex((p) => base(p) && !p.lineSession && linesOf(p.text)[0] === norm(line));
+    if (i < 0) return false;
+    const p = list[i];
+    const at = p.lineAt ?? 0;
+    const last = at === linesOf(p.text).length - 1;
+    list[i] = { ...p, lines: (p.lines ?? 0) + 1, lineAt: at, lineDone: true, lineSession: s, lineTab: t, ...(last ? { usedAt: now, session: s, tab: t, site: String(where.site) } : {}) };
+    save(path, list);
+    return true;
+  });
+}
+export function useLineBreak(session, tab, now = Date.now(), path = approvalsPath()) {
+  return locked(path, () => {
+    const list = loadPasses(path);
+    const i = list.findIndex((p) => {
+      if (p.usedAt || !(p.expires > now) || p.lineSession !== String(session ?? '') || p.lineTab !== String(tab)) return false;
+      const ls = linesOf(p.text);
+      return p.lineAt < ls.length - 1 && (p.lineDone || ls[p.lineAt] === '');
+    });
+    if (i < 0) return false;
+    list[i] = { ...list[i], lineAt: list[i].lineAt + 1, lineDone: false };
     save(path, list);
     return true;
   });
@@ -287,9 +334,9 @@ export function useFocusClick(session, tab, page, now = Date.now(), path = appro
     const s = String(session ?? '');
     const t = String(tab);
     // Nothing waiting in this tab under any pass (text typed or a file up, not yet posted): a click
-    // there could post it. Typed text waits only as long as its Post click may come; a file up waits
-    // until its pass runs out, so a post never left behind blocks the box for good.
-    if (list.some((p) => !p.clicked && ((p.usedAt && p.session === s && p.tab === t && now - p.usedAt < CLICK_WINDOW_MS) || (p.uploaded && p.uploadSession === s && p.uploadTab === t && p.expires > now)))) return false;
+    // there could post it. Typed text waits only as long as its Post click may come; a text typed line by
+    // line or a file up waits until its pass runs out, so a post never left behind blocks the box for good.
+    if (list.some((p) => !p.clicked && ((p.usedAt && p.session === s && p.tab === t && now - p.usedAt < CLICK_WINDOW_MS) || (!p.usedAt && p.lines > 0 && p.lineSession === s && p.lineTab === t && p.expires > now) || (p.uploaded && p.uploadSession === s && p.uploadTab === t && p.expires > now)))) return false;
     const i = list.findIndex((p) => !p.usedAt && !p.act && !p.uploaded && p.expires > now && passHere(cwd, p) && sameTarget(p.target, page) && (p.focusClicks ?? 0) < FOCUS_CLICKS && (!p.focusTab || (p.focusTab === String(tab) && p.focusSession === s)));
     if (i < 0) return false;
     list[i] = { ...list[i], focusClicks: (list[i].focusClicks ?? 0) + 1, focusTab: String(tab), focusSession: s };

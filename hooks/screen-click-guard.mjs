@@ -11,12 +11,14 @@ import { isRoom } from './room-ask-guard.mjs';
 
 const SCREEN = '~/.tiny-hq/app/manager/screen';
 
-// peekaboo's commands that act on the screen (`peekaboo --help`: Interaction, System, AI, run).
-export const INPUT_VERBS = ['click', 'type', 'press', 'hotkey', 'scroll', 'move', 'drag', 'swipe', 'paste', 'menu', 'menubar', 'app', 'window', 'dock', 'dialog', 'open', 'space', 'agent', 'run'];
+// peekaboo's commands that act on the screen (`peekaboo --help`: Interaction, System, AI, MCP's browser).
+// hotkey, swipe, open and run are v3 names, kept so an old command is still caught.
+export const INPUT_VERBS = ['click', 'type', 'press', 'hotkey', 'scroll', 'move', 'drag', 'swipe', 'paste', 'action', 'set-value', 'menu', 'menubar', 'app', 'window', 'dock', 'dialog', 'open', 'space', 'agent', 'run', 'browser'];
 const WRAPPERS = new Set(['exec', 'command', 'env', 'sudo', 'timeout', 'time', 'nice', 'nohup', 'xargs', 'caffeinate', 'stdbuf', 'polter']);
 const KEYWORDS = new Set(['do', 'then', 'else', 'elif', 'while', 'until', 'if', '{', '!']);
 const SHELLS = new Set(['bash', 'sh', 'zsh', 'dash', 'ksh']);
 const LISTING_VERBS = new Set(['app', 'window', 'menu', 'menubar', 'dock', 'dialog', 'space']);
+const BROWSER_LOOKS = /^(status|snapshot|screenshot|pages)$/; // `peekaboo browser` actions that only look; no action is status
 const VALUE_FLAGS = new Set(['--log-level', '--bridge-socket']); // peekaboo's global flags that take a value
 
 // Whether `peekaboo <verb> <args>` would touch the screen, rather than only list or show help.
@@ -24,6 +26,7 @@ export function isInput(verb, args = []) {
   if (!INPUT_VERBS.includes(verb)) return false;
   if (args.some((a) => a === '--help' || a === '-h')) return false;
   // Only verbs with their own subcommands list things; `type "list of items"` is still typing.
+  if (verb === 'browser') return !(args[0] === undefined || args[0].startsWith('-') || BROWSER_LOOKS.test(args[0]));
   return !(LISTING_VERBS.has(verb) && /^(list|list-all|help)$/.test(args[0] ?? ''));
 }
 
@@ -224,7 +227,7 @@ export function decideScreen(toolName, input) {
   if (toolName !== 'Bash') return undefined;
   const verb = directInput(input?.command);
   if (!verb) return undefined;
-  return `Clicks and typing on the owner's Mac go through the screen helper, which waits until they have left the keyboard and mouse alone for 30 s, so nothing lands under their hands. Run the same command with \`${SCREEN}\` in place of \`peekaboo\`, e.g. \`${SCREEN} ${verb} ...\`. Screenshots (peekaboo image, see, list) are unchanged.`;
+  return `Clicks and typing on the owner's Mac go through the screen helper, which waits until they have left the keyboard and mouse alone for 30 s, so nothing lands under their hands. Run the same command with \`${SCREEN}\` in place of \`peekaboo\`, e.g. \`${SCREEN} ${verb} ...\`. Screenshots and lists (peekaboo see, capture, window list) are unchanged.`;
 }
 
 let isMain = false;

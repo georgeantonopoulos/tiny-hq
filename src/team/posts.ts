@@ -12,7 +12,7 @@ export const approvalsPath = (dataDir: string) => join(dataDir, 'post-approvals.
 
 // The one file a post carries, as the owner saw it on their button: the guard lets only these bytes up.
 export type PostMedia = { name: string; sha256: string; bytes: number };
-type Pass = { text: string; from: string; alsoFrom?: string; target?: string; media?: PostMedia; act?: 'delete'; at: number; expires: number; usedAt?: number; session?: string };
+type Pass = { text: string; from: string; alsoFrom?: string; target?: string; media?: PostMedia; act?: 'delete'; at: number; expires: number; usedAt?: number; session?: string; uploaded?: number; clicked?: number; focusClicks?: number };
 
 const withLock = (path: string, fn: () => void) => withFileLock(path, fn, 'post approvals are busy');
 
@@ -49,10 +49,15 @@ export function grantPass(path: string, text: string, from: string, now = Date.n
     } catch {
       /* first pass */
     }
-    const keep = list.filter((p) => p && typeof p.expires === 'number' && p.expires > now - 24 * 60 * 60_000).slice(-50);
+    let keep = list.filter((p) => p && typeof p.expires === 'number' && p.expires > now - 24 * 60 * 60_000).slice(-50);
     // One decision, one pass: an Approve delivered twice (a retry) doesn't make a second one.
     const where = normTarget(target);
-    if (keep.some((p) => !p.usedAt && p.expires > now && p.text === text && p.from === from && (p.target ?? '') === where && (p.media?.sha256 ?? '') === (media?.sha256 ?? ''))) return;
+    const same = (p: Pass) => !p.usedAt && p.expires > now && p.text === text && p.from === from && (p.target ?? '') === where && (p.media?.sha256 ?? '') === (media?.sha256 ?? '');
+    if (keep.some((p) => same(p) && !p.uploaded && !p.clicked && !p.focusClicks)) return;
+    // A new Approve for a post whose earlier pass got partway (file up or box clicked in a tab since
+    // closed) and stuck: the new one starts clean and replaces it (otherwise a second Approve
+    // is dropped as a retry, and the stuck pass refuses every step in a new tab).
+    keep = keep.filter((p) => !same(p));
     const tmp = `${path}.${process.pid}.tmp`;
     // A --delete button: its fixed sentence makes the pass a few clicks on that one page, never typing.
     const act = where.startsWith('https://') && text === `delete the post at ${where}` && !media ? { act: 'delete' as const } : {};

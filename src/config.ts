@@ -27,6 +27,7 @@ export interface Config {
   onCallProjects: string[]; // rooms that work only when asked: the office never reaches them by itself (src/office/on-call.ts)
   privateProjects: string[]; // rooms whose notes are private: they never post to the coffee room and their tips stay off the board (src/office/on-call.ts)
   archivedProjects: string[]; // folders kept in the archive cupboard, however busy, until the owner brings them back
+  ownLookProjects: string[]; // rooms that set their own look from <folder>/room/look.json (src/office/flair.ts withOwnLooks)
   briefingTime?: string; // "HH:MM": when the manager does the daily brief; absent or malformed: no brief
 }
 
@@ -44,6 +45,7 @@ export const DEFAULT_CONFIG: Config = {
   archivedProjects: [],
   onCallProjects: [],
   privateProjects: [],
+  ownLookProjects: [],
   briefingTime: '08:30',
 };
 
@@ -86,6 +88,7 @@ export function loadConfig(path: string): Config {
       archivedProjects: paths(raw.archivedProjects, 1000),
       onCallProjects: paths(raw.onCallProjects),
       privateProjects: paths(raw.privateProjects),
+      ownLookProjects: paths(raw.ownLookProjects),
       ...(parseTime(raw.briefingTime) ? { briefingTime: parseTime(raw.briefingTime) } : {}),
     };
   } catch {

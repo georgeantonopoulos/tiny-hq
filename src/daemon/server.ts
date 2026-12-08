@@ -21,6 +21,7 @@ import { join } from 'node:path';
 import { tokenMatches } from './token.ts';
 import { linkValid, reportLink } from '../team/desk.ts';
 import { serveStatic } from './web.ts';
+import { lastMatch } from '../team/pingpong.ts';
 import { audit, type Devices, type RateLimit, type RemoteConfig } from './remote.ts';
 import type { Terminal } from '../terminal/sessions.ts';
 
@@ -45,10 +46,12 @@ export interface DaemonDeps {
   waiting?: () => Promise<Record<string, { kind: string; text: string }>>;
   // The manager's timetable: the scheduled tasks, and the owner switching one on or off.
   schedule?: { list: () => unknown; setEnabled: (id: string, enabled: boolean) => boolean };
-  // The manager's notebook (per-project state and what's next), for the whiteboard.
-  board?: () => Promise<{ notebook: string; updatedAt: number; jobs?: { id: string; room: string; title: string; done: string; status: string; waitingFor?: string; holdFor?: string; holdUntil?: number }[]; dismissed?: { room: string; text: string; job?: string; at: number }[]; goals?: Record<string, string>; office?: string[] }>;
+  // Your manager's notebook and each room's goals & tasks, for the whiteboard.
+  board?: () => Promise<{ notebook: string; updatedAt: number; jobs?: { id: string; room: string; folder?: string; title: string; done: string; status: string; waitingFor?: string; holdFor?: string; holdUntil?: number; auto?: true; readyProof?: string; items?: { text: string; done?: boolean; proof?: string }[]; check?: { state: string; missing?: number } }[]; dismissed?: { room: string; text: string; job?: string; at: number }[]; goals?: Record<string, string>; shares?: Record<string, number>; office?: string[] }>;
   // The owner set (or cleared, with '') a room's goal on the whiteboard; `folder` is the room's project folder.
   boardGoal?: (folder: string, goal: string) => Promise<void>;
+  // The owner clicked 1-click Go on a proposed task: starts it directly in the room (no automatic goal steps).
+  boardStart?: (jobId: string) => Promise<void>;
   // The owner clicked Action on a whiteboard suggestion: the manager gets it, as from the owner.
   boardAction?: (room: string, next: string) => Promise<void>;
   // The owner clicked × on a whiteboard suggestion or job: they don't want it actioned; the manager is told.
@@ -241,8 +244,8 @@ export function createDaemon(deps: DaemonDeps): Server {
       const id = deskPage[1]!;
       const page = linkValid(deps.token, id, url.searchParams.get('e'), url.searchParams.get('k')) ? deps.desk.page(id, url.searchParams.get('peek') === '1') : undefined; // peek: desk add checking, leaves it unread
       const csp = page?.sandboxed
-        ? "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:"
-        : "default-src 'none'; style-src 'unsafe-inline'; img-src data:";
+        ? "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; frame-ancestors 'self'"
+        : "default-src 'none'; style-src 'unsafe-inline'; img-src data:; frame-ancestors 'self'";
       res.writeHead(page ? 200 : 404, { 'content-type': 'text/html; charset=utf-8', 'content-security-policy': csp, 'referrer-policy': 'no-referrer', 'x-content-type-options': 'nosniff', 'cache-control': 'no-store' });
       res.end(page ? page.html : '<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Report</title><p style="font:16px system-ui;padding:24px">This link has run out or the report has moved. Open it again from the desk in the office.</p>');
       return;
@@ -414,7 +417,8 @@ export function createDaemon(deps: DaemonDeps): Server {
       const lastDone = deps.lastDone?.();
       const deskUnread = deps.desk?.unread();
       const coffee = deps.coffee?.last();
-      return send(res, 200, { sessions, said, ...(models ? { models } : {}), ...(asks ? { asks } : {}), ...(waiting ? { waiting } : {}), ...(lastDone ? { lastDone } : {}), ...(deskUnread !== undefined ? { deskUnread } : {}), ...(coffee ? { coffee } : {}), ...(deps.build ? { build: deps.build() } : {}) });
+      const pingpong = lastMatch();
+      return send(res, 200, { sessions, said, ...(models ? { models } : {}), ...(asks ? { asks } : {}), ...(waiting ? { waiting } : {}), ...(lastDone ? { lastDone } : {}), ...(deskUnread !== undefined ? { deskUnread } : {}), ...(coffee ? { coffee } : {}), ...(pingpong ? { pingpong } : {}), ...(deps.build ? { build: deps.build() } : {}) });
     }
     if (deps.boardAction && req.method === 'POST' && url.pathname === '/api/board/action') {
       let b: { room?: unknown; next?: unknown };
@@ -443,6 +447,22 @@ export function createDaemon(deps: DaemonDeps): Server {
       try {
         await deps.boardGoal(b.folder.slice(0, 400), b.goal.slice(0, 400));
         if (remote) audit(rc!.auditPath, { event: 'board-goal', folder: b.folder.slice(0, 400), device: device!.id });
+        return send(res, 200, { ok: true });
+      } catch (err) {
+        return send(res, (err as { status?: number }).status ?? 500, { error: String((err as Error).message ?? err).slice(0, 300) });
+      }
+    }
+    if (deps.boardStart && req.method === 'POST' && url.pathname === '/api/board/start') {
+      let b: { jobId?: unknown };
+      try {
+        b = ((await readJson(req)) ?? {}) as typeof b;
+      } catch {
+        return send(res, 400, { error: 'bad request' });
+      }
+      if (typeof b.jobId !== 'string' || !/^[a-z0-9][a-z0-9-]{0,40}$/.test(b.jobId)) return send(res, 400, { error: 'valid jobId required' });
+      try {
+        await deps.boardStart(b.jobId);
+        if (remote) audit(rc!.auditPath, { event: 'board-start', job: b.jobId, device: device!.id });
         return send(res, 200, { ok: true });
       } catch (err) {
         return send(res, (err as { status?: number }).status ?? 500, { error: String((err as Error).message ?? err).slice(0, 300) });

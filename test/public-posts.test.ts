@@ -106,7 +106,7 @@ test("only the owner's approved text gets through, once, in the room that asked,
   denies(B('computer', { tabId: 10, action: 'left_click' }), /reddit/); // only in the tab it was typed in
   denies(B('computer', { tabId: 9, action: 'left_click' }, 'another-session'), /button-only/);
   assert.equal(B('computer', { tabId: 9, action: 'left_click' }), 'pass');
-  denies(B('computer', { tabId: 9, action: 'left_click' }), /button-only/); // and only once
+  assert.equal(B('computer', { tabId: 9, action: 'left_click' }), 'pass'); // clicks there pass for 5 minutes from the first
 });
 
 // A post approved with its video must not go out as text alone, and the video must be able to go up.
@@ -151,14 +151,14 @@ test('a post the owner approved with a file goes up only with that file, and tha
   symlinkSync(video, join(data, 'link.mp4'));
   denies(B('file_upload', { tabId: 1, ref: 'r1', paths: [join(data, 'link.mp4')] }), /--media/);
   denies(B('file_upload', { tabId: 1, ref: 'r1', paths: ['launch.mp4'] }), /--media/);
-  denies(B('file_upload', { tabId: 1, ref: 'r1', paths: [other] }), /--media/);
+  denies(B('file_upload', { tabId: 1, ref: 'r1', paths: [other] }), /click into the text box, type exactly the text, upload that one file/);
   denies(B('file_upload', { tabId: 1, ref: 'r1', paths: [video, other] }), /--media/);
   denies(B('file_upload', { tabId: 2, ref: 'r1', paths: [video] }), /--media/); // typed in tab 1, not 2
   denies(B('file_upload', { tabId: 1, ref: 'r1', paths: [video] }, 'another-session'), /--media/);
   assert.equal(B('file_upload', { tabId: 1, ref: 'r1', paths: [video] }), 'pass');
   denies(B('file_upload', { tabId: 1, ref: 'r1', paths: [video] }), /--media/); // once
   assert.equal(B('computer', { tabId: 1, action: 'left_click' }), 'pass'); // text and video: posts
-  denies(B('computer', { tabId: 1, action: 'left_click' }), /button-only/);
+  assert.equal(B('computer', { tabId: 1, action: 'left_click' }), 'pass'); // more clicks in that tab, for 5 minutes
 
   // The file first, then the text, works too; a file changed after the owner saw it doesn't.
   grantPass(path, 'Second clip', room, Date.now(), 'https://x.com/compose', '', media);
@@ -276,7 +276,7 @@ test('an approved post with a file goes out end to end: open compose, click the 
   denies(B('computer', { tabId: 1, action: 'left_click' }), /only once that file is uploaded/); // typed: a click now could post the text alone
   assert.equal(B('file_upload', { tabId: 1, ref: 'r1', paths: [video] }), 'pass');
   assert.equal(B('computer', { tabId: 1, action: 'left_click' }), 'pass'); // Post: text and video
-  denies(B('computer', { tabId: 1, action: 'left_click' }), /button-only/);
+  assert.equal(B('computer', { tabId: 1, action: 'left_click' }), 'pass'); // more clicks in that tab, for 5 minutes
 
   // At most 3 box clicks; and once the file is up before the text, no more (the video could go alone).
   grantPass(path, 'Second post', room, Date.now(), 'https://x.com/compose', '', pa.mediaOf!(video) as { name: string; sha256: string; bytes: number });
@@ -686,4 +686,154 @@ test('double-quoted ? * { pass with a pass; a quoted ) inside "$( … )" hides n
   assert.equal(typeof D('gh pr comment 5 -R o/r -b Does?'), 'object', 'unquoted ? is globbed: refused');
   for (const c of ['echo "$(echo ")" ; gh pr comment 5 -R o/r -b spam)"', 'echo "a $(echo "x)y" && gh issue comment 1 -R o/r -b z) b"', `echo "$(echo ')'; gh pr comment 5 -R o/r -b spam)"`])
     assert.equal(typeof D(c), 'object', c);
+});
+
+// An X post's file went up in a tab before the text, the tab was closed, and the owner approved
+// again. The second Approve was dropped as a repeat of the first, so the stuck pass (file up in the
+// closed tab) refused every step in a new tab. A new Approve now replaces a pass that got partway.
+test('a new Approve for the same post starts clean when the last pass got stuck partway', async () => {
+  const data = mkdtempSync(join(tmpdir(), 'cm-reapprove-'));
+  const path = join(data, 'passes.json');
+  const { grantPass } = await import('../src/team/posts.ts');
+  // @ts-expect-error a plain-JS hook module, no type declarations
+  const pa = (await import('../hooks/post-approvals.mjs')) as Record<string, (...a: unknown[]) => unknown>;
+  const room = '/Dev/Pixel-App';
+  const video = join(data, 'clip.mp4');
+  writeFileSync(video, 'the approved video');
+  const media = pa.mediaOf!(video) as { name: string; sha256: string; bytes: number };
+  const page = 'https://x.com/compose/post';
+  const where = (tab: string) => ({ tab, site: 'x.com' });
+  const list = () => JSON.parse(readFileSync(path, 'utf8')) as Array<Record<string, unknown>>;
+  const approve = () => grantPass(path, 'Claude made a node', room, Date.now(), 'https://x.com', '', media);
+
+  approve();
+  approve(); // the same Approve delivered twice
+  assert.equal(list().length, 1);
+  assert.equal(pa.useUpload!([video], 's', Date.now(), path, room, where('old'), page), true); // file up first, tab then closed
+  assert.equal(pa.useFocusClick!('s', 'new', page, Date.now(), path, room), false); // stuck
+
+  approve(); // the owner's second Approve
+  assert.equal(list().length, 1);
+  assert.equal(list()[0]!.uploaded, undefined);
+  assert.equal(pa.useFocusClick!('s', 'new', page, Date.now(), path, room), true);
+  assert.equal(pa.usePass!('Claude made a node', 's', Date.now(), path, room, where('new'), page), true);
+  assert.equal(pa.useUpload!([video], 's', Date.now(), path, room, where('new'), page), true);
+  assert.equal(pa.useClick!('s', 'new', 'x.com', Date.now(), path), true);
+
+  // A pass that already posted is left alone: a new Approve is another post.
+  approve();
+  assert.equal(list().length, 2);
+});
+
+// A site's hashtag suggestions can be open over an approved post; the one Post click only closed them.
+// Escape closes them and never posts, so it spends nothing; other keys still do.
+test('Escape on a social site passes without spending the Post click; other keys do not', async () => {
+  const data = mkdtempSync(join(tmpdir(), 'cm-esc-'));
+  const path = join(data, 'passes.json');
+  const { grantPass } = await import('../src/team/posts.ts');
+  // @ts-expect-error a plain-JS hook module, no type declarations
+  const pa = (await import('../hooks/post-approvals.mjs')) as Record<string, (...a: unknown[]) => unknown>;
+  const passes = {
+    use: (t: string, s: string, cwd?: string, where?: unknown, target?: string, submits?: boolean) => pa.usePass!(t, s, Date.now(), path, cwd, where, target, submits) as boolean,
+    click: (s: string, tab: string, site: string) => pa.useClick!(s, tab, site, Date.now(), path) as boolean,
+    repo: () => 'x/x',
+  };
+  const room = '/Dev/Pixel-App';
+  const tabs: Record<string, string> = {};
+  const B = (name: string, input: Record<string, unknown>) => decide(`mcp__claude-in-chrome__${name}`, input, tabs, 's', passes, room);
+  B('navigate', { tabId: 1, url: 'https://x.com/compose/post' });
+  assert.equal(B('computer', { tabId: 1, action: 'key', text: 'Escape' }), undefined); // nothing approved yet: still harmless
+  grantPass(path, 'Made a node #ClaudeCode', room, Date.now(), 'https://x.com');
+  assert.equal(B('computer', { tabId: 1, action: 'type', text: 'Made a node #ClaudeCode' }), 'pass');
+  assert.equal(B('computer', { tabId: 1, action: 'key', text: 'Escape' }), undefined);
+  assert.equal(decide('mcp__plugin_playwright_playwright__browser_press_key', { key: 'Escape' }, { default: 'https://x.com/compose/post' }, 's', passes, room), undefined);
+  denies(B('computer', { tabId: 1, action: 'type', text: 'Escape' }), /button-only/); // typing the word is typing
+  B('navigate', { tabId: 2, url: 'https://x.com/compose/post' });
+  denies(B('computer', { tabId: 2, action: 'key', text: 'cmd+Escape' }), /button-only/); // only Escape alone is free
+  assert.equal(B('computer', { tabId: 1, action: 'left_click' }), 'pass'); // the Post click is still there
+});
+
+// Once text and file are in, from the first Post click,
+// clicks in that tab pass for 5 minutes, then stop; never in another tab, nor before the file is up.
+test('after the first Post click, clicks in that tab pass for 5 minutes', async () => {
+  const data = mkdtempSync(join(tmpdir(), 'cm-finish-'));
+  const path = join(data, 'passes.json');
+  const { grantPass } = await import('../src/team/posts.ts');
+  // @ts-expect-error a plain-JS hook module, no type declarations
+  const pa = (await import('../hooks/post-approvals.mjs')) as Record<string, (...a: unknown[]) => unknown>;
+  const room = '/Dev/Pixel-App';
+  const video = join(data, 'clip.mp4');
+  writeFileSync(video, 'the approved video');
+  const media = pa.mediaOf!(video) as { name: string; sha256: string; bytes: number };
+  const page = 'https://x.com/compose/post';
+  const t0 = Date.now();
+  grantPass(path, 'Made a node', room, t0, 'https://x.com', '', media);
+  assert.equal(pa.usePass!('Made a node', 's', t0, path, room, { tab: '1', site: 'x.com' }, page), true);
+  assert.equal(pa.useClick!('s', '1', 'x.com', t0 + 1000, path), false); // the file isn't up yet
+  assert.equal(pa.useUpload!([video], 's', t0 + 2000, path, room, { tab: '1', site: 'x.com' }, page), true);
+  assert.equal(pa.useClick!('s', '1', 'x.com', t0 + 9 * 60_000, path), true); // first click, inside 10 minutes of typing
+  assert.equal(pa.useClick!('s', '2', 'x.com', t0 + 9 * 60_000 + 1000, path), false); // another tab
+  assert.equal(pa.useClick!('s', '1', 'x.com', t0 + 13 * 60_000, path), true); // 4 minutes after the first
+  assert.equal(pa.useClick!('s', '1', 'x.com', t0 + 14 * 60_000 + 1000, path), false); // past 5 minutes
+});
+
+test('browser_batch items are checked: acting on a public site inside a batch is refused, other sites pass', () => {
+  const tabs: Record<string, string> = {};
+  const tool = 'mcp__claude-in-chrome__browser_batch';
+  let spent = 0;
+  const COUNT = { use: () => (spent++, true), upload: () => (spent++, true), click: () => (spent++, true), act: () => (spent++, true), focus: () => (spent++, true) };
+  const batch = (actions: unknown[], p: any = NO) => decide(tool, { actions }, tabs, 's', p);
+  denies(batch([{ name: 'navigate', input: { tabId: 7, url: 'https://x.com/compose/post' } }, { name: 'computer', input: { tabId: 7, action: 'left_click', coordinate: [1, 1] } }], COUNT), /single call/);
+  assert.equal(spent, 0);
+  assert.equal(tabs['7'], undefined);
+  denies(batch([{ name: 'mcp__claude-in-chrome__computer', input: { tabId: 99, action: 'type', text: 'hi' } }]), /single call/);
+  assert.equal(batch([{ name: 'navigate', input: { tabId: 8, url: 'https://x.com/home' } }, { name: 'computer', input: { tabId: 8, action: 'screenshot' } }]), undefined);
+  assert.equal(tabs['8'], 'https://x.com/home');
+  assert.equal(batch([{ name: 'navigate', input: { tabId: 9, url: 'https://example.com' } }, { name: 'computer', input: { tabId: 9, action: 'left_click', coordinate: [1, 1] } }]), undefined);
+  denies(decide('mcp__claude-in-chrome__computer', { tabId: 8, action: 'left_click' }, tabs, 's', NO), /x\.com/);
+  denies(batch([{ name: 'browser_batch', input: {} }]), /one by one/);
+});
+
+// Discord sends on a plain Enter, and the browser's typing turns each line break into one, so a
+// 7-line approved post would have gone out as 7 messages. Lines typed in order with Shift+Enter between count.
+test('an approved text of several lines can be typed line by line with Shift+Enter between, in order, then posted', async () => {
+  const data = mkdtempSync(join(tmpdir(), 'cm-lines-'));
+  const path = join(data, 'post-' + 'approvals.json');
+  // @ts-expect-error a plain-JS hook module, no type declarations
+  const pa: any = await import('../hooks/post-approvals.mjs');
+  const room = '/Dev/Clip-App';
+  const page = 'https://discord.com/channels/1/2';
+  pa.grantPass('Line one\nLine two\n\nLine three', room, Date.now(), path, page);
+  const passes = {
+    use: (x: string, s: string, cwd?: string, where?: unknown, target?: string, submits?: boolean) => pa.usePass(x, s, Date.now(), path, cwd, where, target, submits),
+    line: (x: string, s: string, cwd?: string, where?: unknown, p?: string) => pa.useLine(x, s, Date.now(), path, cwd, where, p),
+    lineBreak: (s: string, tab: string) => pa.useLineBreak(s, tab, Date.now(), path),
+    click: (s: string, tab: string, site: string) => pa.useClick(s, tab, site, Date.now(), path),
+    focus: (s: string, tab: string, p: string, cwd?: string) => pa.useFocusClick(s, tab, p, Date.now(), path, cwd),
+  };
+  const tabs: Record<string, string> = { '5': page };
+  const C = (input: Record<string, unknown>, session = 's', cwd = room) => decide('mcp__claude-in-chrome__computer', { tabId: 5, ...input }, tabs, session, passes, cwd);
+  const key = (text: string) => C({ action: 'key', text });
+  const type = (text: string) => C({ action: 'type', text });
+  // @ts-expect-error a plain-JS hook module, no type declarations
+  const { recordRefs } = (await import('../hooks/public-post-guard.mjs')) as { recordRefs: (...a: unknown[]) => boolean };
+  recordRefs('mcp__claude-in-chrome__read_page', { tabId: 5 }, [{ type: 'text', text: 'textbox "Message" [ref_2]' }], tabs);
+  assert.equal(C({ action: 'left_click', ref: 'ref_2' }), 'pass'); // into the box
+  denies(type('Line two'), /hasn't approved/); // out of order
+  denies(key('shift+Return'), /hasn't approved/); // no line yet
+  denies(C({ action: 'type', text: 'Line one' }, 's', '/Dev/Pixel-App'), /hasn't approved/); // another room
+  assert.equal(type('Line one'), 'pass');
+  denies(type('Line two'), /hasn't approved/); // no Shift+Enter yet
+  denies(C({ action: 'left_click', coordinate: [1, 1] }), /hasn't approved/); // no clicks mid-text
+  denies(key('Return'), /hasn't approved/); // a plain Enter would send part of it
+  assert.equal(key('shift+Return'), 'pass');
+  denies(key('shift+Return'), /hasn't approved/); // one break per line ...
+  assert.equal(type('Line two'), 'pass');
+  assert.equal(key('shift+Enter'), 'pass'); // ... so the blank line is one more break
+  assert.equal(key('shift+Return'), 'pass');
+  denies(C({ action: 'type', text: 'Line three' }, 'other'), /hasn't approved/); // another session
+  assert.equal(type('Line three'), 'pass');
+  assert.equal(key('Return'), 'pass'); // send
+  assert.equal(pa.loadPasses(path)[0].clicked > 0, true);
+  denies(type('Line one'), /hasn't approved/); // spent
 });

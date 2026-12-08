@@ -24,6 +24,8 @@ const TAIL = 4 * 1024 * 1024;
 
 // Lines the office or Claude Code put into a chat in the middle of a turn: they don't start one.
 const INJECTED = /^\s*(\[Office[: ]|\[Scheduled: |<task-notification|<cross-session-message|<system-reminder|<pasted_content)/;
+// A line Tiny HQ typed in starts with a tag in brackets: "[Tiny HQ: …]", or an older tag word.
+const TAGGED = /^\s*\[[A-Z][A-Za-z ]{1,30}: /;
 
 // Everything after the last message typed into the chat. With `pastOffice`, office and
 // system lines don't count as a start: it goes back to the last message of the owner's (so a
@@ -41,7 +43,7 @@ export function thisTurn(lines, pastOffice = false) {
     if (d.type === 'user' && !d.isMeta && d.message) {
       const c = d.message.content;
       const text = typeof c === 'string' ? c : Array.isArray(c) ? c.filter((x) => x && x.type === 'text').map((x) => x.text).join('') : '';
-      if (text && !(pastOffice && INJECTED.test(text))) return out;
+      if (text && !(pastOffice && (INJECTED.test(text) || TAGGED.test(text)))) return out;
     }
     out.unshift(d);
   }

@@ -56,22 +56,32 @@ test('the office types into sessions only through typeInto, which refuses on-cal
   const body = main.slice(main.indexOf('async function typeInto('), main.indexOf('async function typeIntoNow('));
   assert.match(body, /mayReach\(s\.cwd, owner \? 'owner' : job \? 'job' : 'office', config\.onCallProjects\)/);
   assert.ok(body.indexOf('mayReach(') < body.indexOf('typeIntoNow('), 'checked before anything is typed');
-  // Raw terminal writes: the two inside typeIntoNow (line, Enter) and the /model pick when the owner opens a room.
+  // Raw terminal writes: the two inside typeIntoNow (line, Enter), the /model pick when the owner opens a room,
+  // and the 5-hour guard's Escape, which stops a turn and types no words (so the 5-hour window doesn't run out).
   const writes = [...main.matchAll(/\bterm\.write\(/g)].length;
-  assert.equal(writes, 3, 'a new term.write( bypasses the on-call check: send it through typeInto instead');
+  assert.equal(writes, 4, 'a new term.write( bypasses the on-call check: send it through typeInto instead');
+  const guard = main.slice(main.indexOf('async function fiveHourGuard('), main.indexOf('async function runJobs('));
+  assert.equal([...guard.matchAll(/\bterm\.write\(/g)].length, 1);
+  assert.match(guard, /for \(const key of STOP_KEYS\) \{\s*term\.write\(key\)/, 'the guard writes only its stop keys (Escape, then Ctrl+X Ctrl+K twice)');
   assert.match(main, /term\.write\(`\/model \$\{model\}\\r`\)/);
 });
 
 test('only the nudge for a job the owner gave may reach an on-call room on its own', () => {
   const jobCalls = [...main.matchAll(/typeInto\(([^;\n]*), false, true\)/g)].map((m) => m[1]!);
-  assert.equal(jobCalls.length, 1, `expected one job-nudge typeInto, found: ${jobCalls.join(' | ')}`);
-  assert.match(jobCalls[0]!, /nudgeLine\(/);
-  assert.doesNotMatch(jobCalls[0]!, /checkLine\(/, 'the hourly "has it happened" check is not a nudge');
+  // The job nudge, and the 5-hour guard's "carry on" for a job turn it stopped (pacing the
+  // rooms so the 5-hour window lasts); the guard's line counts as the job only where the owner has a job open.
+  const guard = jobCalls.filter((c) => /^x, line, false, \(\) => undefined$/.test(c));
+  assert.equal(guard.length, 1, `the 5-hour guard resumes a stopped job turn once: ${jobCalls.join(' | ')}`);
+  assert.match(main, /const forJob = jobs\.some\(\(j\) => !j\.auto && /);
+  const nudges = jobCalls.filter((c) => !guard.includes(c));
+  assert.equal(nudges.length, 1, `expected one job-nudge typeInto, found: ${jobCalls.join(' | ')}`);
+  const nudge = nudges;
+  assert.match(nudge[0]!, /nudgeLine\(/);
+  assert.doesNotMatch(nudge[0]!, /checkLine\(/, 'the hourly "has it happened" check is not a nudge');
 });
 
-test('rooms the office picks by itself (goal steps, the coffee room) leave on-call rooms out', () => {
-  const goals = main.slice(main.indexOf('async function runGoals('), main.indexOf('pickRoom(cands'));
-  assert.match(goals, /!isOnCall\((r\.project!\.path|c\.room), config\.onCallProjects\)/);
+test('rooms Tiny HQ picks by itself (the coffee room) leave on-call rooms out, and automatic goal steps are retired', () => {
+  assert.doesNotMatch(main, /\['goals', runGoals\]/, 'automatic goal steps are retired (1-click Go only)');
   const coffee = main.slice(main.indexOf('function coffeeRoom('), main.indexOf('applyPosts(s, posts'));
   assert.match(coffee, /const rooms = projectRooms\.filter\(\(r\) => !outOfCoffee\(r\.project!\.path, config\)\)/, 'a post from a private or on-call room is never filed');
   assert.match(coffee, /withoutRooms\(was, projectRooms\.filter\(\(r\) => outOfCoffee\(/, 'what they already shared comes off');
@@ -111,6 +121,8 @@ test('delegate refuses an on-call room unless the owner clicked or gave it an op
   assert.equal(run(other), 0);
   assert.equal(run(admin), 5);
   const job = { id: 'tax', room: admin, title: 'Tax letter', done: 'Draft saved', status: 'active', createdAt: 1, updatedAt: 1 };
+  writeFileSync(jobsFile, JSON.stringify({ jobs: [{ ...job, status: 'proposed' }] }));
+  assert.equal(run(admin), 5, 'a proposed task waits for 1-click Go and never starts an on-call room');
   writeFileSync(jobsFile, JSON.stringify({ jobs: [job] }));
   assert.equal(run(admin), 0);
   writeFileSync(jobsFile, JSON.stringify({ jobs: [{ ...job, status: 'done' }] }));

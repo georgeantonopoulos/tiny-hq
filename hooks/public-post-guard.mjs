@@ -751,6 +751,23 @@ function decideOnce(tool, input, tabs, session = '', passes = defaultPasses, cwd
     return { deny: `Public posts are button-only (each pass is for one PR or issue): this is ${why} on ${target}, and the owner hasn't approved this exact text there. ${HOW}` };
   }
   if (!BROWSER.test(tool)) return undefined;
+  // A batch of browser calls: clicks and typing inside browser_batch would otherwise go unchecked.
+  // Each item is checked as its own call, with no pass spent: a batch that would need the owner's pass, or
+  // acts in a tab Tiny HQ can't place, is refused whole, so passes go only to single calls. Navigates
+  // in an allowed batch are recorded, so the next call knows the tab's site.
+  if (/browser_batch$/.test(tool)) {
+    const items = Array.isArray(input.actions) ? input.actions : [];
+    const none = { use: () => false, upload: () => false, click: () => false, act: () => false, focus: () => false, repo: passes.repo };
+    const scratch = { ...tabs };
+    for (const it of items) {
+      const name = String(it?.name ?? '');
+      if (!name || /browser_batch/.test(name)) return { deny: 'Public-post check: a browser batch item it can\'t read, or a nested batch. Make these calls one by one.' };
+      const d = decide(tool.replace(/browser_batch$/, name.split('__').pop()), it.input ?? {}, scratch, session, none, cwd);
+      if (d && d !== 'pass') return { deny: `Public-post check: this browser batch acts on a public site or in a tab Tiny HQ can't place (${String(d.deny ?? d.ask ?? '').slice(0, 160)}…). Make each action there a single call, not inside browser_batch: the owner's post pass is counted only on single calls.` };
+    }
+    Object.assign(tabs, scratch);
+    return undefined;
+  }
   const tab = String(input.tabId ?? input.tab_id ?? 'default');
   const action = String(input.action ?? '');
   const url = typeof input.url === 'string' ? input.url : undefined;
@@ -773,15 +790,24 @@ function decideOnce(tool, input, tabs, session = '', passes = defaultPasses, cwd
   delete tabs[`refs:${tab}`];
   if (onSocial(where)) {
     const site = hostOf(where);
+    // Escape alone only closes a menu or pop-up and never posts: a suggestion list open over an approved
+    // post can swallow the one Post click. It spends nothing.
+    const keyName = String(input.key ?? input.text ?? '').trim();
+    if (/key|press/.test(`${tool} ${action}`) && !/type/.test(action) && /^(escape|esc)$/i.test(keyName)) return undefined;
+    // Shift+Enter between the lines of an approved text typed one line at a time (some chat sites send on
+    // a plain Enter, and typing turns each line break into one). Only right after a line, never after the last.
+    if (/key|press/.test(`${tool} ${action}`) && !/type/.test(action) && /^shift\s*\+\s*(enter|return)$/i.test(keyName) && passes.lineBreak?.(session, tab)) return 'pass';
     // Typing the owner's approved text uses its pass; one click in that tab right after posts it.
     const typed = typeof input.text === 'string' ? input.text : typeof input.value === 'string' ? input.value : undefined;
     // Typing that sends the post itself (the tool's submit, or Enter at the end) counts as the Post click too.
     const submits = input.submit === true || (typed !== undefined && /[\r\n]$/.test(typed));
     if (typed !== undefined && /type|form_input|fill/.test(`${tool} ${action}`) && passes.use(typed, session, cwd, { tab, site }, where, submits)) return 'pass';
+    // One line of an approved text of several lines, in order, with Shift+Enter between (see above).
+    if (typed !== undefined && !submits && /type/.test(`${tool} ${action}`) && passes.line?.(typed, session, cwd, { tab, site }, where)) return 'pass';
     // The one file the owner approved with the post's text: a post approved with a video must not go out as text alone.
     if (/file_upload/.test(tool)) {
       if (passes.upload?.(input.paths, session, cwd, { tab, site }, where)) return 'pass';
-      return { deny: `Public posts are button-only, files included: this uploads a file on ${site}, and the owner hasn't approved a post with exactly this file there. Ask with the file on the button: manager/ask "<what and where>" --why post --tried "<what you did>" --text "<the exact text>" --target <the page URL> --media <the file>. Once they approve, upload that one file (unchanged) in the tab, type exactly the text, then one click posts both. A post they approved with a file can't go out without it.` };
+      return { deny: `Public posts are button-only, files included: this uploads a file on ${site}, and the owner hasn't approved a post with exactly this file there. Ask with the file on the button: manager/ask "<what and where>" --why post --tried "<what you did>" --text "<the exact text>" --target <the page URL> --media <the file>. Once they approve, in this order: click into the text box, type exactly the text, upload that one file (unchanged) in the same tab, then click Post (clicks in that tab pass for 5 minutes from the first). Clicks into the box aren't let through once the file is up. A post they approved with a file can't go out without it.` };
     }
     if (/click|key|press/.test(`${tool} ${action}`) && passes.click(session, tab, site)) return 'pass';
     // Deleting one post the owner approved on a --delete button: a few clicks on exactly that page.
@@ -800,7 +826,7 @@ function decideOnce(tool, input, tabs, session = '', passes = defaultPasses, cwd
       if (refs) tabs[`refs:${tab}`] = refs; // a click into the box leaves the page as it was
       return 'pass';
     }
-    return { deny: `Public posts are button-only: this browser action is on ${site}, and the owner hasn't approved the text being posted there. ${HOW} Then click into the text box by its element number as the browser's own page reading gave it (in Chrome the ref from find or read_page, in Playwright the ref from browser_snapshot; up to 3 before typing, never by screen position alone), type exactly that text; one click in the same tab to post it is let through for 10 minutes (a post they approved with a file: only once that file is uploaded in the tab). To delete a post: manager/ask "<which post and why>" --why post --tried "<...>" --delete <the post's URL>; their Approve lets a few clicks through in a tab on exactly that page.` };
+    return { deny: `Public posts are button-only: this browser action is on ${site}, and the owner hasn't approved the text being posted there. ${HOW} Then click into the text box by its element number as the browser's own page reading gave it (in Chrome the ref from find or read_page, in Playwright the ref from browser_snapshot; up to 3 before typing, never by screen position alone), type exactly that text; then click Post in the same tab within 10 minutes; from that first click, clicks there pass for 5 minutes (a post they approved with a file: only once that file is uploaded in the tab). To delete a post: manager/ask "<which post and why>" --why post --tried "<...>" --delete <the post's URL>; their Approve lets a few clicks through in a tab on exactly that page.` };
   }
   return undefined;
 }
@@ -893,6 +919,8 @@ if (isMain) {
         act: (session, tab, page, cwd) => pa.useActClick(session, tab, page, Date.now(), pa.approvalsPath(), cwd),
         focus: (session, tab, page, cwd) => pa.useFocusClick(session, tab, page, Date.now(), pa.approvalsPath(), cwd),
         click: (session, tab, site) => pa.useClick(session, tab, site, Date.now(), pa.approvalsPath()),
+        line: (text, session, cwd, where, page) => pa.useLine(text, session, Date.now(), pa.approvalsPath(), cwd, where, page),
+        lineBreak: (session, tab) => pa.useLineBreak(session, tab, Date.now(), pa.approvalsPath()),
         upload: (files, session, cwd, where, page) => pa.useUpload(files, session, Date.now(), pa.approvalsPath(), cwd, where, page),
         target: (session, cwd, target) => pa.useTargetPass(session, Date.now(), pa.approvalsPath(), cwd, target),
         deployed: (project, commit) => pa.recordDeploy(project, commit),

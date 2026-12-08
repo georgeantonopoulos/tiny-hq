@@ -25,7 +25,8 @@ import { basename, dirname, join } from 'node:path';
 import { homedir } from 'node:os';
 import { sampleIfDue, whatGrew } from './disk-growth.ts';
 
-export const LOW_GB = 30; // start clearing under this much free space
+const GB = 1024 ** 3;
+export const LOW_GB = 30; // start clearing (and telling the owner and your manager) under this much free space
 export const ENOUGH_GB = 80; // stop once this much is free again
 export const IDLE_DAYS = 2; // untouched for this long before it counts as idle
 // Disk nearly full (free space can fall from 15 GB to 2 GB in a day while a huge build written the
@@ -33,10 +34,23 @@ export const IDLE_DAYS = 2; // untouched for this long before it counts as idle
 // CRITICAL_IDLE_HOURS may go too. A busy session in the project still holds it.
 export const CRITICAL_GB = 10;
 export const CRITICAL_IDLE_HOURS = 6;
-export const TELL_EVERY_MS = 6 * 60 * 60_000; // tell the manager at most this often while still short
+export const TELL_EVERY_MS = 6 * 60 * 60_000; // tell the owner and your manager at most this often while still short
+// ...unless free space fell this much more since the last telling: exports and builds can eat tens
+// of GB in an hour.
+export const TELL_DROP_GB = 10;
+// Free space hovering at LOW_GB crosses it back and forth, and every dip would be told as news. A
+// drop counts as news again only once space has been back over RESET_GB.
+export const RESET_GB = LOW_GB + 10;
+/** Whether free space is far enough back over the line that the next drop is news again. */
+export function backOver(free: number): boolean {
+  return free >= RESET_GB * GB;
+}
+/** Whether to tell again while still short: every TELL_EVERY_MS, or at once after a further TELL_DROP_GB fall. */
+export function dueToTell(now: number, free: number, lastTold: number, lastToldFree: number): boolean {
+  return now - lastTold >= TELL_EVERY_MS || free <= lastToldFree - TELL_DROP_GB * GB;
+}
 export const EVERY_MS = 60 * 60_000; // look at most once an hour while space is low
 
-const GB = 1024 ** 3;
 const DAY = 24 * 60 * 60_000;
 
 export type Kind = 'rust' | 'next' | 'xcode' | 'cmake';
@@ -302,6 +316,7 @@ export function shortText(free: number, kept: Candidate[], grew = ''): string {
 
 let lastLook = 0;
 let lastTold = 0;
+let lastToldFree = Infinity;
 let running = false;
 const breathe = () => new Promise<void>((ok) => setImmediate(ok));
 /** The office tick: nothing at all unless free space is under LOW_GB, then at most once an hour. */
@@ -311,9 +326,13 @@ export async function tidyDiskIfLow(dataDir: string, projects: string[], now = D
   const before = freeBytes();
   void sampleIfDue(dataDir, before, now).catch((e) => console.log(`disk sizes: ${e}`)); // daily, whatever the free space
   if (before >= LOW_GB * GB) {
-    lastTold = 0; // back over the line: the next drop is news again
+    if (backOver(before)) {
+      lastTold = 0; // well back over the line: the next drop is news again
+      lastToldFree = Infinity;
+    }
     return undefined;
   }
+  if (lastTold && before <= lastToldFree - TELL_DROP_GB * GB) lastLook = 0; // falling fast: look now, not in an hour
   if (now - lastLook < EVERY_MS) return undefined;
   if (running) return undefined; // the last run is still measuring or clearing
   lastLook = now;
@@ -338,8 +357,9 @@ export async function tidyDiskIfLow(dataDir: string, projects: string[], now = D
     if (!pick.length) console.log(`disk: ${gb(before)} free and nothing idle to clear`);
     else entry = finish(dataDir, now, before, await clear(pick, busyFolders, idleMs));
     const after = entry?.freeAfter ?? before;
-    if (after < LOW_GB * GB && now - lastTold >= TELL_EVERY_MS) {
+    if (after < LOW_GB * GB && dueToTell(now, after, lastTold, lastToldFree)) {
       lastTold = now;
+      lastToldFree = after;
       const kept = cands.filter((c) => c.keep);
       for (const c of kept) if ((c.bytes ?? 0) === 0) c.bytes = await sizeOfLater(c.path);
       await tell(shortText(after, kept, await whatGrew(dataDir, after, now).catch(() => '')));

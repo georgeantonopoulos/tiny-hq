@@ -7,7 +7,7 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, statSync, writeFile
 import { request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { makeStill, stillOf } from '../src/team/stills.ts';
+import { lookRefusal, makeStill, stillOf } from '../src/team/stills.ts';
 import { createDaemon } from '../src/daemon/server.ts';
 import { loadAsks } from '../src/team/asks.ts';
 
@@ -85,4 +85,44 @@ test('the still is wired from the open button to the page', () => {
   assert.match(src('src/daemon/main.ts'), /askStill: \(sha: string\) =>/);
   assert.match(src('web/app/main.ts'), /api\.askStill\(sha\)/);
   assert.match(src('web/app/bubbles.ts'), /post-still[\s\S]{0,200}loadStill\(ask\.still\)/);
+  // The pictures of a change (--look) take the same road.
+  assert.match(src('src/daemon/main.ts'), /a\.look\?\.some\(\(l\) => l\.sha256 === sha\)/);
+  assert.match(src('src/daemon/main.ts'), /looks: ask\.look\.filter/);
+  assert.match(src('web/app/bubbles.ts'), /look-still[\s\S]{0,300}loadStill\(sha\)/);
+});
+
+// Pictures of the change before the owner is asked to merge.
+test('a merge button needs pictures of the change, or says why nothing visual changes', () => {
+  assert.match(lookRefusal([], undefined) ?? '', /--look <picture>/);
+  assert.match(lookRefusal([], '  ') ?? '', /--no-look/);
+  assert.equal(lookRefusal(['a.png'], undefined), undefined);
+  assert.equal(lookRefusal([], 'a refactor, no screen changes'), undefined);
+  assert.match(lookRefusal(['1', '2', '3', '4', '5'], undefined) ?? '', /At most 4/);
+  assert.match(lookRefusal([''], undefined) ?? '', /needs the path/);
+});
+
+test('manager/ask: a merge button without pictures is refused; --look puts them on any button', { skip: !hasFfmpeg && 'no ffmpeg' }, () => {
+  const top = realpathSync(mkdtempSync(join(tmpdir(), 'look-room-')));
+  const room = join(top, 'App');
+  const data = join(top, 'data');
+  mkdirSync(room, { recursive: true });
+  mkdirSync(data);
+  execFileSync('git', ['-C', room, 'init', '-q']);
+  writeFileSync(join(data, 'floor.json'), JSON.stringify({ seated: [room], away: [] }));
+  execFileSync('ffmpeg', ['-nostdin', '-loglevel', 'error', '-f', 'lavfi', '-i', 'color=c=blue:s=320x240', '-frames:v', '1', join(room, 'after.png')]);
+  const cli = new URL('../src/cli/ask.ts', import.meta.url).pathname;
+  const ask = (...a: string[]) => spawnSync(process.execPath, ['--experimental-strip-types', '--disable-warning=ExperimentalWarning', cli, ...a], { cwd: room, encoding: 'utf8', env: { ...process.env, CM_DATA_DIR: data, CLAUDE_CODE_SESSION_ID: '' } });
+  // Merging is the room's own job; only a merge that releases or deploys goes on a button, and that one needs pictures.
+  const merge = ask("Merge someone/app#5 and release it? Stranger's read: wants it: yes (new view); one machine only: no (none)",'--why', 'choice', '--tried', 'tests pass, review clean', '--choices', 'Merge', 'Wait');
+  assert.equal(merge.status, 2);
+  assert.match(merge.stderr, /shows the owner what changes/);
+  const pick = ask('Which colour for the new panel?', '--why', 'choice', '--tried', 'tried both on the Mac', '--choices', 'Blue', 'Grey', '--look', 'after.png');
+  assert.equal(pick.status, 0, pick.stderr);
+  assert.match(pick.stdout, /shows your picture \(after\.png\)/);
+  const filed = loadAsks(join(data, 'manager', 'asks.json')).find((a) => a.look);
+  assert.equal(filed?.look?.length, 1);
+  assert.ok(stillOf(data, filed?.look?.[0]?.sha256 ?? ''), 'the still is on disk for the button');
+  const missing = ask('Which panel?', '--why', 'choice', '--tried', 'tried both on the Mac', '--choices', 'A', 'B', '--look', 'nope.png');
+  assert.equal(missing.status, 2);
+  assert.match(missing.stderr, /no picture could be made/);
 });

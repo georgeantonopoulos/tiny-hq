@@ -98,9 +98,9 @@ test('the office serves a report page only on a good link, locked down, and the 
   }
 });
 
-test('the desk opens each report in a new tab through its link', () => {
+test('the desk opens each report inside it through its link', () => {
   const desk = readFileSync(new URL('../web/app/desk.ts', import.meta.url), 'utf8');
-  assert.match(desk, /document\.createElement\('a'\)[\s\S]{0,80}b\.href = rep\.link[\s\S]{0,40}b\.target = '_blank'/);
+  assert.match(desk, /createElement\('iframe'\)[\s\S]{0,600}frame\.src = rep\.link/);
   assert.match(readFileSync(new URL('../skills/theoffice/SKILL.md', import.meta.url), 'utf8'), /`bars`/);
 });
 

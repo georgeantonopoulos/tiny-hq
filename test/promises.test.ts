@@ -17,7 +17,7 @@ test("an owed item survives the file, shows on the nudge and on the manager's li
   const line = nudgeLine({ ...j, done: 'x'.repeat(1200), owed: Array.from({ length: 20 }, (_, i) => ({ what: `thing ${i} ${'y'.repeat(290)}`, at: 1 })) }, '/c/manager/job');
   assert.match(line, /You promised and haven't delivered yet: \(1\) thing 0/);
   assert.match(line, /and 15 more/);
-  assert.match(line, /run: \/c\/manager\/job done nodes and report to the manager\.$/);
+  assert.match(line, /run: \/c\/manager\/job done nodes and report to your manager\.$/);
   assert.match(describeJobs([j], (p) => p), /still owed: node pictures for the owner/);
 });
 

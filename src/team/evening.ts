@@ -131,7 +131,7 @@ export function restJobs(jobs: Job[], expired: Ask[], now: number): Job[] {
 
 // What the asker reads when its button came down.
 export function expiredLine(ask: Ask): string {
-  return `[Office: your question "${ask.question}" was up for 2 days with no answer from the owner, so the office took it down: take it as "not now".${ask.job ? ` Job ${ask.job} rests for a week, then carries on.` : ''} Don't put it up again unless something has changed; carry on with whatever you can do without it, and make any choice that's yours yourself (it goes in the evening note). No reply needed.]`;
+  return `[Tiny HQ: your question "${ask.question}" was up for 2 days with no answer from the owner, so Tiny HQ took it down: take it as "not now".${ask.job ? ` Job ${ask.job} rests for a week, then carries on.` : ''} Don't put it up again unless something has changed; carry on with whatever you can do without it, and make any choice that's yours yourself (it goes in the evening note). No reply needed.]`;
 }
 
 // Files today's note if it's due. Marked filed only once the page is on the desk (or there was

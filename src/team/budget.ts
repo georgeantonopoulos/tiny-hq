@@ -131,9 +131,10 @@ export class Allowance {
   latest(p: Provider = 'claude'): Usage | undefined {
     return this.#last.get(p);
   }
-  refresh(): Promise<void> {
+  // `gap`: how old a reading may be before it's read again (the 5-hour guard reads every 2 minutes once half the window is used).
+  refresh(gap = 5 * 60_000): Promise<void> {
     if (!this.metered) return Promise.resolve();
-    if (this.now() - this.#at < 5 * 60_000) return Promise.resolve();
+    if (this.now() - this.#at < gap) return Promise.resolve();
     this.#pending ??= (async () => {
       for (const p of PROVIDERS) {
         try {
@@ -158,14 +159,15 @@ export interface Meter {
   week?: { used: number; resetsAt?: number };
   at: number; // when the meter was read
   stale: boolean;
+  guard?: string; // Claude only: what the 5-hour guard is doing, when it is holding rooms back (src/team/five-hour.ts)
 }
-export function meters(a: Allowance, now = Date.now()): Meter[] {
+export function meters(a: Allowance, now = Date.now(), guard?: string): Meter[] {
   return PROVIDERS.flatMap((p) => {
     const u = a.latest(p);
     if (!u) return [];
     const w = (x: Window | undefined) => (x ? { used: used(x, now), ...(x.resetsAt && x.resetsAt > now ? { resetsAt: x.resetsAt } : {}) } : undefined);
     const five = w(u.session);
     const week = w(u.weekly);
-    return [{ provider: p, ...(five ? { fiveHour: five } : {}), ...(week ? { week } : {}), at: u.at, stale: now - u.at > STALE_MS }];
+    return [{ provider: p, ...(five ? { fiveHour: five } : {}), ...(week ? { week } : {}), at: u.at, stale: now - u.at > STALE_MS, ...(p === 'claude' && guard ? { guard } : {}) }];
   });
 }

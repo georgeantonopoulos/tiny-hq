@@ -1,0 +1,6 @@
+#!/bin/sh
+# The 5-hour guard: what it read, its limit, who is paused; `drill <folder> [min]` tests a stop and resume on a real room.
+#   ./guard   |   ./guard drill <room folder> [minutes]
+here=$(cd "$(dirname "$0")" && pwd -P)
+node=$(command -v node 2>/dev/null || cat "${CM_DATA_DIR:-$HOME/.tiny-hq}/node" 2>/dev/null || echo node)
+exec "$node" --experimental-strip-types --disable-warning=ExperimentalWarning "$here/../src/cli/guard.ts" "$@"

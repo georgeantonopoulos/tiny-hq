@@ -33,7 +33,7 @@ export const MANAGER_HAPPENINGS: readonly string[] = [
 // The kit a happening can use besides its line (new gags, props and a
 // few stock animations, written by a Haiku agent now and then). The props and moves are drawn
 // by the office; the writer only picks from these names, so nothing it writes ever runs.
-export const PROPS = ['duck', 'cake', 'balloon', 'cactus', 'pizza', 'mug', 'trophy', 'discoball', 'banana', 'papers'] as const;
+export const PROPS = ['duck', 'cake', 'balloon', 'cactus', 'pizza', 'mug', 'trophy', 'discoball', 'banana', 'papers', 'takeaway'] as const;
 export const ANIMS = ['spin', 'hop', 'plane', 'cat', 'confetti', 'zzz', 'notes', 'rain'] as const;
 export type Prop = (typeof PROPS)[number];
 export type Anim = (typeof ANIMS)[number];
