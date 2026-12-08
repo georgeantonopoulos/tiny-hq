@@ -87,7 +87,9 @@ export interface RoomNow {
 /** Is it time to check this job? */
 export function due(job: Job, room: RoomNow | undefined, now: number, closedByOwner: Set<string>): boolean {
   if (!room || job.status === 'waiting' || job.status === 'proposed' || closedByOwner.has(job.id)) return false;
-  if ((job.checkRounds ?? 0) >= MAX_ROUNDS) return false;
+  // The round cap holds until the task moves on: the owner's new words, or the room marking it ready again.
+  const moved = (job.words ?? []).some((w) => w.at > (job.checkedAt ?? 0)) || (job.status === 'ready' && (job.checkedAt ?? 0) < job.updatedAt);
+  if ((job.checkRounds ?? 0) >= MAX_ROUNDS && !moved) return false;
   if (job.checksDay === localDay(now) && (job.checksToday ?? 0) >= MAX_CHECKS_A_DAY) return false;
   // After a verdict that sent nothing back (it's all there, needs eyes, couldn't tell), only the owner's
   // new words or the room marking it ready/done bring another check; more edits alone don't.

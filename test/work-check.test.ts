@@ -135,3 +135,10 @@ test('marking a task ready after an earlier FULL verdict brings a fresh check', 
   assert.equal(due(t, quiet, now, new Set()), true);
   assert.equal(due({ ...t, updatedAt: now - 3_600_000 }, quiet, now, new Set()), false, 'no new transition, no new check');
 });
+
+test('after the round cap, marking the task ready again brings one more check', async () => {
+  const { MAX_ROUNDS } = await import('../src/team/work-check.ts');
+  const capped = job({ status: 'active', checkRounds: MAX_ROUNDS, checkedAt: now - 3_600_000, check: { state: 'missing', at: now - 3_600_000, missing: 1 } });
+  assert.equal(due(capped, quiet, now, new Set()), false);
+  assert.equal(due({ ...capped, status: 'ready', updatedAt: now - 60_000 }, quiet, now, new Set()), true);
+});

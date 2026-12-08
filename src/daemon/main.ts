@@ -1507,10 +1507,23 @@ async function managerOutbox(): Promise<void> {
 }
 const JOB_CLI = join(MANAGER_DIR, 'job');
 const roomName = (path: string): string => (floors.latest()?.rooms ?? []).find((r) => r.kind === 'project' && r.project && worksIn(path, r.project.path))?.name ?? path.split('/').pop() ?? path;
-function boardJobs(): { id: string; room: string; title: string; done: string; status: string; waitingFor?: string; holdFor?: string; holdUntil?: number }[] {
+function boardJobs(): { id: string; room: string; folder: string; title: string; done: string; status: string; waitingFor?: string; holdFor?: string; holdUntil?: number; auto?: true; readyProof?: string; items?: { text: string; done?: boolean; proof?: string }[]; check?: { state: string; missing?: number } }[] {
   return loadJobs(JOBS)
     .filter((j) => j.status !== 'done')
-    .map((j) => ({ id: j.id, room: roomName(j.room), title: j.title, done: j.done, status: j.status, ...(j.waitingFor ? { waitingFor: j.waitingFor } : {}), ...(isHeld(j, Date.now()) ? { holdFor: j.holdFor, holdUntil: j.holdUntil } : {}) }));
+    .map((j) => ({
+      id: j.id,
+      room: roomName(j.room),
+      folder: j.room,
+      title: j.title,
+      done: j.done,
+      status: j.status,
+      ...(j.waitingFor ? { waitingFor: j.waitingFor } : {}),
+      ...(isHeld(j, Date.now()) ? { holdFor: j.holdFor, holdUntil: j.holdUntil } : {}),
+      ...(j.auto ? { auto: true as const } : {}),
+      ...(j.readyProof ? { readyProof: j.readyProof } : {}),
+      ...(j.items?.length ? { items: j.items.map((c) => ({ text: c.text, ...(c.done ? { done: true } : {}), ...(c.proof ? { proof: c.proof } : {}) })) } : {}),
+      ...(j.check ? { check: { state: j.check.state, ...(j.check.missing ? { missing: j.check.missing } : {}) } } : {}),
+    }));
 }
 // The office's microphone: the page turns the owner's speech into text with the browser's own
 // speech recognition (Claude Code's dictation can't reach the manager: macOS gives the microphone only
