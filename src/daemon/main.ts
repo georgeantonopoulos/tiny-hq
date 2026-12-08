@@ -20,7 +20,7 @@ import { addAsk, answerLine, isHands, isPassword, roomLine, typedLinesSince, ans
 import { addDismissed, dismissedPath, loadDismissed, removeDismissed } from '../team/dismissed.ts';
 import { goalsPath, loadGoals, setGoal } from '../team/goals.ts';
 import { isTrusted, trustFolder } from '../terminal/trust.ts';
-import { briefPath, briefTemplate, checkLine, decide, describeJobs, isHeld, jobsPath, loadJobs, nudged, nudgeLine, stuckWhy, updateJobs, type Job } from '../team/jobs.ts';
+import { briefPath, briefTemplate, checkLine, decide, describeJobs, isHeld, jobsPath, loadJobs, nudged, nudgeLine, startJobPrompt, stuckWhy, updateJobs, type Job } from '../team/jobs.ts';
 import { briefPart, gitPart, movementPrint } from '../team/job-movement.ts';
 import { loadOrCreateToken } from './token.ts';
 import { idleMs, tidyScreen } from '../team/screen.ts';
@@ -803,6 +803,46 @@ const server = createDaemon({
     );
     console.log(`board: the owner ${g ? `set ${room.name}'s goal: "${g}"` : `cleared ${room.name}'s goal`}`);
   },
+  // The owner clicked Go on a proposed task on the whiteboard: it becomes active and the room is
+  // started (or told) directly, with no extra round-trip through your manager.
+  boardStart: async (jobId) => {
+    let started: Job | undefined;
+    let notProposed = false;
+    updateJobs(JOBS, (all) =>
+      all.map((j) => {
+        if (j.id !== jobId) return j;
+        if (j.status !== 'proposed') {
+          notProposed = true;
+          return j;
+        }
+        const { stuckDay: _sd, noSessionDay: _nd, ...rest } = j;
+        started = { ...rest, status: 'active' as const, updatedAt: Date.now(), lastNudge: undefined, nudgesToday: 0 };
+        return started;
+      }),
+    );
+    if (notProposed) throw Object.assign(new Error('That task is already started or finished; reload the board.'), { status: 409 });
+    if (!started) throw Object.assign(new Error('Task not found; reload the board.'), { status: 404 });
+    const task: Job = started;
+    const bp = briefPath(MANAGER_NOTES_DIR, task.id);
+    if (!existsSync(bp)) {
+      mkdirSync(dirname(bp), { recursive: true, mode: 0o700 });
+      writeFileSync(bp, briefTemplate(task), { mode: 0o600 });
+    }
+    const name = roomName(task.room);
+    const line = startJobPrompt(task, bp, JOB_CLI);
+    const s = pick((await liveSessions()).filter((x) => worksIn(x.realCwd, task.room)), task.room);
+    if (s) {
+      const ok = await typeInto(s, line, false, () => undefined, true);
+      if (ok === 'later') throw Object.assign(new Error(`Task is active, but ${name}'s chat wasn't ready; Tiny HQ will nudge it shortly.`), { status: 503 });
+    } else if (isTrusted(task.room)) {
+      await startRoomWith(task.room, name, line);
+    } else {
+      // Untrusted folder: delegate puts up the usual "Trust and start" button.
+      const env = { ...(await userEnv()), CM_CLAUDE_BIN: CLAUDE_BIN, CM_DATA_DIR: DATA_DIR, CM_FROM_OWNER: '1' };
+      await new Promise<void>((resolve) => execFile(join(MANAGER_DIR, 'delegate'), [task.room, name, line], { env, timeout: 60_000 }, () => resolve()));
+    }
+    console.log(`board: the owner clicked Go on proposed task "${task.title}" (${task.id}) in ${name}`);
+  },
   // The owner clicked × on a whiteboard suggestion or job: they don't want it actioned.
   // Saved first (the whiteboard hides it and the manager's instructions point at the file),
   // a dismissed job is closed so nothing nudges it, then the manager is told in their chat.
@@ -1579,7 +1619,7 @@ async function captureWords(): Promise<void> {
       const quoted = (j.words ?? []).map((w) => `- ${new Date(w.at).toLocaleString('en-GB')}, in the room's chat: "${w.text}"`).join('\n');
       const brief = briefTemplate(j).replace(
         '<!-- What the owner actually said, quoted word for word, with when and where. Not your summary. -->',
-        `${quoted}\n\nThe office opened this task from the owner's typing in the room. When the room stops, Tiny HQ's check compares its work with these words and looks where they would look.`,
+        `${quoted}\n\nTiny HQ opened this task from the owner's typing in the room. When the room stops, Tiny HQ's check compares its work with these words and looks where they would look.`,
       );
       writeFileSync(briefPath(MANAGER_NOTES_DIR, j.id), brief, { mode: 0o600 });
     } catch (e) {
@@ -1605,6 +1645,8 @@ const WORK_FINDINGS = workFindingsPath(MANAGER_NOTES_DIR);
 let workChecking = false;
 async function workCheck(): Promise<void> {
   if (workChecking) return;
+  // A check is a Claude run too: none while the 5-hour guard has every room resting.
+  if (loadGuard(GUARD).rooms === 0) return;
   const now = Date.now();
   const byOwner = new Set(loadDismissed(DISMISSED).map((d) => d.job).filter((id): id is string => !!id));
   const live = (await allSessions()).filter((s) => worksAlive(s.pid ?? 0) && !isManagerFolder(s.realCwd));
@@ -1637,29 +1679,35 @@ async function workCheck(): Promise<void> {
   const here = live.filter((s) => worksIn(s.realCwd, job.room)).sort((a, b) => lastActiveAt(b) - lastActiveAt(a));
   let git = '';
   try {
-    const g = (args: string[]) => execFileSync('git', ['-C', job.room, ...args], { encoding: 'utf8', timeout: 15_000, maxBuffer: 4 << 20 });
+    // Run without blocking: a slow fetch must not freeze the page and the other tick steps.
+    const run = (args: string[], timeout: number) =>
+      new Promise<string>((resolve, reject) => execFile('git', ['-C', job.room, ...args], { encoding: 'utf8', timeout, maxBuffer: 4 << 20 }, (e, out) => (e ? reject(e) : resolve(out))));
+    const g = (args: string[]) => run(args, 15_000);
     // Read what the remote has, not only the copy on disk: a checkout left behind would make merged
     // pull requests look missing. Fetch only; the checkout is never moved.
     try {
-      execFileSync('git', ['-C', job.room, 'fetch', '-q', '--no-tags', 'origin'], { timeout: 30_000, stdio: 'ignore' });
+      await run(['fetch', '-q', '--no-tags', 'origin'], 30_000);
     } catch {
       /* offline or no origin: the local refs stand */
     }
-    const ahead = (r: string) => {
+    const ahead = async (r: string) => {
       try {
-        return g(['diff', '--name-only', `HEAD...${r}`]).split('\n').filter(Boolean);
+        return (await g(['diff', '--name-only', `HEAD...${r}`])).split('\n').filter(Boolean);
       } catch {
         return undefined;
       }
     };
+    const head = await ahead('origin/HEAD');
+    const main = head ? 'origin/HEAD' : 'origin/main';
+    const changed = head ?? (await ahead('origin/main'));
     // Which branch each commit came from, and where every branch and tag stands: what shipped and what didn't.
     git =
       `Commits since the job opened (newest first; [branch] is where each was found):\n` +
-      g(['log', '--all', '--source', `--since=${new Date(job.createdAt - 60_000).toISOString()}`, '--stat', '--date=short', '--format=%h %ad [%S] %s', '-n', '30']) +
+      (await g(['log', '--all', '--source', `--since=${new Date(job.createdAt - 60_000).toISOString()}`, '--stat', '--date=short', '--format=%h %ad [%S] %s', '-n', '30'])) +
       `\nBranches and tags, newest first:\n` +
-      g(['for-each-ref', '--sort=-committerdate', '--count=20', '--format=%(refname:short) %(objectname:short) %(committerdate:short) %(subject)', 'refs/heads', 'refs/remotes', 'refs/tags']) +
-      `\nChecked out: ${g(['rev-parse', '--abbrev-ref', 'HEAD']).trim()}` +
-      behindNote(ahead('origin/HEAD') ? 'origin/HEAD' : 'origin/main', ahead);
+      (await g(['for-each-ref', '--sort=-committerdate', '--count=20', '--format=%(refname:short) %(objectname:short) %(committerdate:short) %(subject)', 'refs/heads', 'refs/remotes', 'refs/tags'])) +
+      `\nChecked out: ${(await g(['rev-parse', '--abbrev-ref', 'HEAD'])).trim()}` +
+      behindNote(main, () => changed);
   } catch {
     /* not a git folder */
   }

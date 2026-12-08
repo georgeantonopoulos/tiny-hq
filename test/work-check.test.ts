@@ -110,3 +110,16 @@ test('a checkout behind GitHub is named, with the files that differ', () => {
   assert.match(n, /next\.md, a\.swift/);
   assert.match(n, /don't report something missing/);
 });
+
+test('rooms with the same folder name get their own task', () => {
+  assert.notEqual(autoId('/Users/x/client-a/api'), autoId('/Users/x/client-b/api'));
+  assert.equal(autoId(room), autoId(room));
+});
+
+test('a FULL verdict does not close a task the owner added to while the check ran', () => {
+  const at = now - 60_000;
+  const t = job({ auto: true, words: [{ text: 'first ask', at: at - 1000, via: 'room' }, { text: 'and one more thing', at: at + 1000, via: 'room' }] });
+  const r = afterVerdict(t, { kind: 'full' }, at, now);
+  assert.equal(r.job.status, 'active');
+  assert.equal(afterVerdict({ ...t, words: t.words!.slice(0, 1) }, { kind: 'full' }, at, now).job.status, 'done');
+});

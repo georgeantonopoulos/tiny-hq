@@ -207,3 +207,10 @@ test('CLI: job propose, check add/done, ready and done enforce checklist complet
   assert.equal(saved.status, 'ready');
   assert.equal(saved.readyProof, 'Seen on Mac Chrome and Pixel');
 });
+
+test('Go prompt numbers checklist items the way job check counts them, and rank survives the jobs file', () => {
+  const j = validJob({ id: 'list', room: '/Users/x/Dev/app', title: 'List', done: 'all ticked', status: 'proposed', rank: 3, items: [{ text: 'first', at: 1, done: true, proof: 'seen' }, { text: 'second', at: 1 }], createdAt: 1, updatedAt: 1 })!;
+  assert.equal(j.rank, 3);
+  assert.match(startJobPrompt(j, '/b/list.md'), /Checklist: \(2\) second/);
+  assert.equal(validJob({ ...j, rank: 0 })!.rank, undefined);
+});

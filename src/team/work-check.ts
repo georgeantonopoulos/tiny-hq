@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 // The work check: any room that works, whether the owner talked to it directly or through the
 // manager, becomes a task that is checked against what the owner actually asked for, not only
 // against the goals they set.
@@ -31,7 +32,8 @@ export const AUTO_DONE = "Everything the owner asked for in this room's chat (th
 /** Tiny HQ's own task for a room: one per room, reopened by the owner's next line. */
 export function autoId(room: string): string {
   const slug = basename(room).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 35) || 'room';
-  return `auto-${slug}`;
+  // The folder's full path picks the suffix: two rooms both called "app" must not share (and drop) one task.
+  return `auto-${slug}-${createHash('sha1').update(room).digest('hex').slice(0, 6)}`;
 }
 
 const oneLine = (s: string, n: number) => s.replace(/\s+/g, ' ').trim().slice(0, n);
@@ -205,7 +207,9 @@ export function afterVerdict(job: Job, v: Verdict, at: number, now: number): { j
     delete j.checkRounds;
     // What it found missing before is there now.
     if (j.owed) j.owed = j.owed.map((o) => (o.check && !o.delivered ? { ...o, delivered: now, how: "Tiny HQ's check found it done" } : o));
-    if ((j.auto || j.status === 'ready') && j.status !== 'done') {
+    // Words that arrived while the check ran were never shown to it: those wait for the next check.
+    const newer = (job.words ?? []).some((w) => w.at > at);
+    if (!newer && (j.auto || j.status === 'ready') && j.status !== 'done') {
       j.status = 'done';
       j.updatedAt = now;
     }

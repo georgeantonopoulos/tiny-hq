@@ -134,6 +134,7 @@ export function validJob(j: unknown): Job | undefined {
   if (str('noSessionDay')) job.noSessionDay = str('noSessionDay');
   if (str('nudgePrint')) job.nudgePrint = str('nudgePrint');
   if (num('stillNudges')) job.stillNudges = num('stillNudges');
+  if (Number.isInteger(o.rank) && (o.rank as number) >= 1 && (o.rank as number) <= 99) job.rank = o.rank as number;
   if (status === 'active' && str('holdFor') && num('holdUntil')) {
     job.holdFor = clean(str('holdFor'), 300);
     job.holdUntil = num('holdUntil');
@@ -422,11 +423,12 @@ export function itemsLine(job: Job, cli: string): string {
 
 // First line sent to a room when the owner clicks 1-click Go on a proposed task.
 export function startJobPrompt(job: Job, brief = `~/.tiny-hq/manager/jobs/${job.id}.md`, cli = 'manager/job'): string {
-  const checks = openItems(job);
+  const all = job.items ?? [];
+  const checks = all.map((c, i) => ({ c, n: i + 1 })).filter((x) => !x.c.done);
   return clean(
     `The owner started task "${job.title}" (${job.id}) with a 1-click Go on the whiteboard. ` +
       `Job ${job.id}: read ${brief} first. Done when: ${job.done}. ` +
-      (checks.length ? `Checklist: ${checks.map((c, i) => `(${i + 1}) ${c.text}`).join('; ')}. ` : '') +
+      (checks.length ? `Checklist: ${checks.map((x) => `(${x.n}) ${x.c.text}`).join('; ')}. ` : '') +
       `When finished and verified on the real device/output, run ${cli} ready ${job.id} "<what you checked, how, and on which device>" and report to your manager.`,
     2400,
   );
