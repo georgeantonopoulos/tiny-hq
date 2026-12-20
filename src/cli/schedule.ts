@@ -36,8 +36,13 @@ switch (cmd) {
     const daily = opt('--daily');
     const every = opt('--every');
     const when = daily ? { daily } : every ? { everyHours: Number(every.replace(/h$/, '')), minute: Number(opt('--minute') ?? 0) } : undefined;
+    // `hold-` ids belong to the watches `job hold` makes; the timetable treats them as such and drops one with no held job.
+    if (id?.startsWith('hold-')) fail('Not added: ids starting with "hold-" are kept for held jobs\' watches. Pick another id.');
     const t = validTask({ id, title, when, prompt, enabled: true, until: opt('--until'), since: Date.now(), createdBy: 'Manager' });
     if (!t) fail('Not added: check the id (lowercase-with-dashes), the time (HH:MM, or --every 1-24), and that there is a title and a prompt.');
+    // validTask quietly drops an end day or minute it can't read; here that would mean a task that never stops, or runs at :00.
+    if (opts.includes('--until') && !t!.until) fail('Not added: --until takes a day as YYYY-MM-DD.');
+    if (opts.includes('--minute') && 'everyHours' in t!.when && String(t!.when.minute) !== String(Number(opt('--minute')))) fail('Not added: --minute takes a whole number from 0 to 59.');
     if (t!.id === 'daily-brief') fail('daily-brief belongs to the office; the owner switches it on or off on the timetable.');
     const next: Task[] = [...tasks.filter((x) => x.id !== t!.id), t!];
     saveSchedule(path, next);

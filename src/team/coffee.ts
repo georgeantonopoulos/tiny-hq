@@ -152,13 +152,14 @@ export function applyPosts(s: CoffeeState, posts: Post[], room: (folder: string)
       continue;
     }
     const text = clean(String(p.text ?? ''), 240);
-    if (tips.filter((t) => t.from.split(', ')[0] === r.name && now - t.at < DAY).length >= POSTS_PER_DAY) continue;
     if (!text || !(p.kind in KINDS) || secret(text) || gone.has(squash(text))) continue;
     const twin = tips.find((t) => squash(t.text) === squash(text));
     if (twin) {
       if (confirm(twin, r.name)) said.push({ id: r.id, name: r.name, line: `Same here: ${twin.text}` });
       continue;
     }
+    // Checked after the twin: confirming a tip that is already up adds none, like `same <id>`.
+    if (tips.filter((t) => t.from.split(', ')[0] === r.name && now - t.at < DAY).length >= POSTS_PER_DAY) continue;
     tips.push({ id: newId(tips.length), kind: p.kind, text, from: r.name, at: now, seen: 1, last: now });
     said.push({ id: r.id, name: r.name, line: text });
   }

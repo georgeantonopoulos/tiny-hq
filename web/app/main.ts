@@ -108,6 +108,50 @@ async function start(): Promise<void> {
       wait ? `Blocked, waiting for you: ${wait.text}` : st === 'busy' ? 'Working now' : st === 'idle' ? 'At their desk, waiting for you' : 'Not in yet: opening the room starts them',
     );
     card.append(chip);
+    // Tasks your manager proposed for this room, each with its Go: your manager tells you a proposal
+    // waits on the room's card, so the card must show a button for it.
+    if (!isManager && room.project) {
+      const box = el('div', 'card-proposals');
+      card.append(box);
+      const folder = room.project.path;
+      void api.board().then((b) => {
+        if ('error' in b) return;
+        const mine = (b.jobs ?? []).filter((j) => j.status === 'proposed' && (j.folder ? j.folder === folder : j.room === room.name));
+        for (const j of mine) {
+          const row = el('div', 'card-proposal');
+          row.append(el('div', 'card-proposal-title', `Proposed: ${j.title}`), el('div', 'card-proposal-done', j.done));
+          const btns = el('div', 'row');
+          const go = el('button', '', 'Go') as HTMLButtonElement;
+          const no = el('button', 'ghost', 'Not now') as HTMLButtonElement;
+          const say = el('div', 'card-note');
+          go.onclick = async () => {
+            go.disabled = no.disabled = true;
+            say.textContent = 'Starting…';
+            const r = await api.boardStart(j.id);
+            if ('error' in r) {
+              go.disabled = no.disabled = false;
+              say.textContent = r.error;
+              return;
+            }
+            say.textContent = 'Started in the room.';
+            btns.remove();
+          };
+          no.onclick = async () => {
+            go.disabled = no.disabled = true;
+            const r = await api.boardDismiss(j.room, j.title, j.id);
+            if ('error' in r) {
+              go.disabled = no.disabled = false;
+              say.textContent = r.error;
+              return;
+            }
+            row.remove();
+          };
+          btns.append(go, no);
+          row.append(btns, say);
+          box.append(row);
+        }
+      });
+    }
     if (room.project) {
       const pr = room.project;
       const facts = [pr.language, `${pr.recentSessions} chats this month`, `active ${ago(pr.lastActive)}`].filter(Boolean).join(' · ');

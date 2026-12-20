@@ -4,13 +4,41 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { afterVerdict, autoId, behindNote, checkerTools, checkPrompt, due, fileWords, idleAuto, parseVerdict, AUTO_IDLE_MS, type RoomNow } from '../src/team/work-check.ts';
+import { afterVerdict, autoId, behindNote, boardCheck, checkerTools, checkPrompt, due, fileWords, idleAuto, parseVerdict, AUTO_IDLE_MS, type RoomNow } from '../src/team/work-check.ts';
 import { describeJobs, nudgeLine, openOwed, validJob, type Job } from '../src/team/jobs.ts';
 
 const now = Date.parse('2026-11-28T12:00:00.000Z');
 const room = '/Users/x/Dev/app';
 const job = (extra: Partial<Job> = {}): Job => ({ id: 'site', room, title: 'Relight on the site', done: 'home page shows it', status: 'active', createdAt: now - 3_600_000, updatedAt: now - 3_600_000, ...extra });
 const quiet: RoomNow = { quietFor: 10 * 60_000, waitingOnOwner: false, workAt: now - 20 * 60_000 };
+
+test('board matches only the current finding without changing the hand-in', () => {
+  const j = job({ status: 'ready', checkedAt: now - 100, check: { state: 'missing', at: now, missing: 1 } });
+  const f = { job: j.id, room, at: now, verdict: 'missing' as const, items: ['Mobile preview is blank'] };
+  const unrelated = [{ ...f, job: 'other' }, { ...f, room: '/other' }, { ...f, at: now - 1 }, { ...f, verdict: 'cant' as const }];
+  assert.equal(boardCheck(j, unrelated)?.items, undefined);
+  const before = structuredClone(j);
+  assert.deepEqual(boardCheck(j, [f, ...unrelated]), { ...j.check, older: false, items: f.items });
+  assert.deepEqual(j, before);
+  assert.equal(boardCheck(job({ status: 'ready' }), []), undefined);
+});
+
+test('board dates checks from their start and keeps earlier gaps until a pass', () => {
+  const j = job({ updatedAt: now - 1, checkedAt: now - 10, check: { state: 'full', at: now } });
+  const gap = { job: j.id, room, at: now - 30, verdict: 'missing' as const, items: ['Missing link'] };
+  assert.deepEqual(boardCheck(j, [gap]), { ...j.check, older: true });
+  for (const state of ['eyes', 'cant', 'checking'] as const) {
+    const next = job({ checkedAt: now - 10, check: { state, at: now } });
+    const check = boardCheck(next, [gap]);
+    assert.deepEqual(check?.items, gap.items);
+    assert.equal(check?.older, false);
+    assert.equal(boardCheck(next, [gap, { job: j.id, room, at: now - 20, verdict: 'full' }])?.items, undefined);
+    if (state !== 'checking') {
+      const reason = { job: j.id, room, at: now, verdict: state, text: 'Preview unavailable' };
+      assert.equal(boardCheck(next, [reason])?.text, reason.text);
+    }
+  }
+});
 
 test('Typing in the room joins the open job, or opens one task for the room; a button answer alone opens nothing', () => {
   const said = [{ text: 'feature defocus on the home page', at: now - 60_000, via: 'room' as const }];

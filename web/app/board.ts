@@ -77,7 +77,7 @@ export class Board {
       .sort((a, b) => {
         const score = (r: (typeof floorRooms)[number]) => {
           const js = jobsForRoom(r);
-          if (js.some((j) => j.status === 'waiting')) return 4;
+          if (js.some((j) => j.status === 'waiting' && j.buttonUp !== false)) return 4;
           if (js.some((j) => j.status !== 'proposed')) return 3;
           if (js.length) return 2;
           return 1;
@@ -233,13 +233,23 @@ function focusCard(
 
 function taskPill(j: BoardJob): { label: string; tone: string } {
   if (j.status === 'proposed') return { label: 'Proposed', tone: 'proposed' };
-  if (j.status === 'waiting') return { label: 'Needs you', tone: 'wait' };
-  if (j.status === 'ready') return { label: 'Ready', tone: 'ok' };
+  if (j.status === 'waiting') return j.buttonUp === false ? { label: 'No button up', tone: 'muted' } : { label: 'Needs you', tone: 'wait' };
+  if (j.status === 'ready') return { label: 'Handed in', tone: 'muted' };
   if (j.holdFor && j.holdUntil) return { label: 'On hold', tone: 'muted' };
-  if (j.check?.state === 'missing') return { label: `Needs fix${j.check.missing ? ` · ${j.check.missing}` : ''}`, tone: 'danger' };
-  if (j.check?.state === 'eyes') return { label: 'Needs eyes', tone: 'wait' };
-  if (j.check?.state === 'checking') return { label: 'Checking', tone: 'muted' };
   return { label: 'Working', tone: 'active' };
+}
+
+function checkPill(j: BoardJob) {
+  if (j.status === 'proposed') return;
+  const c = j.check;
+  if (!c) return j.status === 'ready' ? { label: 'Awaiting review', tone: 'wait' } : undefined;
+  const labels = {
+    full: 'Check passed', missing: 'Missing', eyes: 'Needs review', cant: 'Inconclusive', checking: 'Checking',
+  };
+  const gaps = c.missing ? (c.state === 'missing' ? ` · ${c.missing}` : ` · Earlier missing: ${c.missing}`) : '';
+  const label = c.older && c.state === 'full' ? 'Recheck needed' : `${c.older ? 'Earlier · ' : ''}${labels[c.state]}${gaps}`;
+  const tone = c.state === 'missing' || c.missing ? 'danger' : c.older ? 'wait' : c.state === 'full' ? 'ok' : c.state === 'checking' ? 'muted' : 'wait';
+  return { label, tone };
 }
 
 function taskRow(j: BoardJob, ui: CardUi, showRoom = false): HTMLElement {
@@ -304,11 +314,18 @@ function taskRow(j: BoardJob, ui: CardUi, showRoom = false): HTMLElement {
   }
 
   sum.append(pill, title, actions);
+  const review = checkPill(j);
+  if (review) {
+    const badge = document.createElement('span');
+    badge.className = `bpill bpill-${review.tone} btask-review`;
+    badge.textContent = review.label;
+    sum.append(badge);
+  }
   details.append(sum);
 
   // Only "Waiting on you" gets a tight 1-line callout outside the fold so you see what needs your tap.
   if (j.status === 'waiting' && j.waitingFor) {
-    details.append(p('btask-wait-line', j.waitingFor));
+    details.append(p('btask-wait-line', j.buttonUp === false ? `No button is up for this (answered or closed). The room said: ${j.waitingFor}` : j.waitingFor));
   }
 
   // Everything heavy (done-when essay, hold timing, ready proof, checklist) lives cleanly inside the fold.
@@ -317,7 +334,32 @@ function taskRow(j: BoardJob, ui: CardUi, showRoom = false): HTMLElement {
   if (j.holdFor && j.holdUntil) {
     body.append(p('btask-meta', `Holding for ${j.holdFor} · resumes ${new Date(j.holdUntil).toLocaleString('en-GB', { weekday: 'short', hour: '2-digit', minute: '2-digit' })}`));
   }
-  if (j.readyProof) body.append(p('btask-meta', `Verified: ${j.readyProof}`));
+  if (review) {
+    const c = j.check;
+    if (!c) body.append(p('btask-meta', 'The room handed this in. No check has been recorded yet.'));
+    else {
+      const reason = {
+        missing: c.items?.length ? 'Missing from the work' : 'The check found gaps, but the details are unavailable.',
+        full: 'The check passed.', checking: 'The check is still running.',
+        eyes: c.text || 'A person needs to verify the result.',
+        cant: c.text || 'The check could not confirm the result. No reason was recorded.',
+      }[c.state];
+      body.append(p('btask-meta', `${new Date(c.at).toLocaleString('en-GB')} · ${reason}`));
+      if (c.older) body.append(p('btask-meta', 'This check started before the latest job update. That update still needs checking.'));
+      if (c.items?.length) {
+        if (c.state !== 'missing') body.append(p('btask-meta', 'Earlier findings still to confirm'));
+        const gaps = document.createElement('ul');
+        gaps.className = 'btask-gaps';
+        for (const item of c.items) {
+          const li = document.createElement('li');
+          li.textContent = item;
+          gaps.append(li);
+        }
+        body.append(gaps);
+      }
+    }
+  }
+  if (j.readyProof) body.append(p('btask-meta', `Room report: ${j.readyProof}`));
   body.append(p('btask-done', j.auto ? 'Opened from your chat in this room.' : `Done when: ${j.done}`));
   if (j.items?.length) {
     const ul = document.createElement('ul');

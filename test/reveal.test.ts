@@ -40,6 +40,12 @@ test('paths in text are found, URLs stay URLs, and words with slashes are not pa
   ]);
 });
 
+test('a path or name with double underscores keeps them in a bubble; only __bold__ marks go', async () => {
+  const { readable, tidy } = await import('../web/app/bubbles.ts');
+  assert.equal(readable('Fixed in /Users/me/project/__init__.py and `__pycache__` is **gone**, see __bold__ too.'), 'Fixed in /Users/me/project/__init__.py and __pycache__ is gone, see bold too.');
+  assert.equal(tidy('Fixed /Users/me/project/__init__.py and my_var__x, __main__.py **gone** (__really__)'), 'Fixed /Users/me/project/__init__.py and my_var__x, __main__.py gone (really)');
+});
+
 test('wiring: bubbles, button text and the chat panel all reveal paths; the daemon serves it on the Mac only', () => {
   const bubbles = readFileSync('web/app/bubbles.ts', 'utf8');
   assert.match(bubbles, /linkify\(q, ask\.question\)/);

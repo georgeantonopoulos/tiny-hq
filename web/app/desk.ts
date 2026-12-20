@@ -252,6 +252,23 @@ export class Desk {
     this.title.textContent = rep.title;
     this.meta.textContent = `${rep.from ? `from ${rep.from} · ` : ''}${when(rep.at)}`;
     this.meta.title = '';
+    // Download it to this device the same signed link, as .md or .pdf.
+    if (rep.link) {
+      const [path, query] = rep.link.split('?');
+      const dl = (ext: 'md' | 'pdf', label: string) => {
+        const a = document.createElement('a');
+        a.className = 'desk-dl';
+        a.href = `${path}.${ext}?${query}`;
+        a.setAttribute('download', '');
+        a.textContent = label;
+        a.title = ext === 'pdf' ? 'Download as PDF' : 'Download the source file';
+        return a;
+      };
+      const box = document.createElement('span');
+      box.className = 'desk-dls';
+      box.append(dl('pdf', '⬇ PDF'), dl('md', '⬇ MD'));
+      this.meta.append(box);
+    }
     const frame = document.createElement('iframe');
     frame.className = 'desk-frame';
     frame.title = rep.title;

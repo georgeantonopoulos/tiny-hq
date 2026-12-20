@@ -56,6 +56,7 @@ test('no personal word from the local private list ships either', (t) => {
 // this fails until its hash is recorded here after checking it shows only demo data.
 const REVIEWED: Record<string, string> = {
   'docs/office.png': 'c10fbc70f9c2e03b', // the demo office (made-up projects)
+  'docs/whiteboard.png': '1e6fa6a175939a83', // the whiteboard with made-up rooms (Recipe Box, Harbor)
   'docs/tour-preview.gif': '23c4e4bcdb66dfea', // nine seconds of the tour
   'web/icon-192.png': '46962126d9f5aa7c', // the manager's pixel face
   'web/icon-32.png': '84c9a36cc77ad05b',

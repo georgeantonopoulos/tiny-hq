@@ -11,7 +11,7 @@
 //   job owe <id> "<what you promised>"                (a promise in a report: part of the job until delivered)
 //   job delivered <id> <number> "<where it is>"
 //   job ready <id> "<what you checked, how, and on which device>"   (triggers verification; closes to done once verified)
-//   job done <id>                                     (refused while a promise or checklist item is open)
+//   job done <id> --desk <report id>                  (refused while a promise or checklist item is open, or without a desk report filed since the job began)
 //   job remove <id>
 // Writes ~/.tiny-hq/manager/jobs.json.
 
@@ -21,13 +21,23 @@ import { dirname, resolve } from 'node:path';
 import { DATA_DIR, MANAGER_DIR, MANAGER_NOTES_DIR } from '../paths.ts';
 import { addSaid, loadWords, recentToManager, wordsPath } from '../team/owner-words.ts';
 import { checkOnlyOwner, takeOnlyOwner } from '../team/only-owner.ts';
-import { addAsk, asksPath, updateAsks } from '../team/asks.ts';
+import { addAsk, asksPath, loadAsks, updateAsks } from '../team/asks.ts';
 import { normTarget } from '../team/posts.ts';
 import { holdWatch, holdWatchId, loadSchedule, saveSchedule, schedulePath } from '../team/schedule.ts';
-import { briefPath, briefTemplate, CHECK_EVERY, MAX_ITEMS, MAX_OWED, MAX_WORDS, openItems, openOwed, trimOwed, describeJobs, emptySections, jobsPath, loadJobs, parseUntil, updateJobs, validJob, type CheckItem, type Job } from '../team/jobs.ts';
+import { listDesk } from '../team/desk.ts';
+import { deskMissing, briefPath, briefTemplate, CHECK_EVERY, MAX_ITEMS, MAX_OWED, MAX_WORDS, openItems, openOwed, trimOwed, describeJobs, emptySections, jobsPath, loadJobs, parseUntil, updateJobs, validJob, type CheckItem, type Job } from '../team/jobs.ts';
 
 const path = jobsPath(MANAGER_NOTES_DIR);
 const [cmd, ...rest] = process.argv.slice(2);
+const CLI_NAME = '~/.tiny-hq/manager/job';
+// `--desk <report id>` on ready and done: the report the room put on the owner's desk for this job.
+const takeDesk = (): string | undefined => {
+  const i = rest.indexOf('--desk');
+  if (i < 0) return undefined;
+  const id = rest[i + 1]?.trim();
+  rest.splice(i, 2);
+  return id || undefined;
+};
 const fail = (msg: string): never => {
   console.error(msg);
   process.exit(2);
@@ -48,7 +58,7 @@ const dropWatch = (id: string) => {
 switch (cmd) {
   case 'list':
   case undefined:
-    console.log(describeJobs(jobs, base));
+    console.log(describeJobs(jobs, base, Date.now(), loadAsks(asksPath(MANAGER_NOTES_DIR))));
     break;
   case 'propose':
   case 'add': {
@@ -104,7 +114,7 @@ switch (cmd) {
       writeFileSync(bp, briefTemplate(j!), { mode: 0o600 });
     }
     if (proposed) {
-      console.log(`Proposed ${j!.id} in ${base(room)}. It waits on the whiteboard for the owner's 1-click Go (nothing was started).`);
+      console.log(`Proposed ${j!.id} in ${base(room)}. It waits for the owner's Go on the room's card (tap the room) and on the whiteboard; nothing was started.`);
     } else {
       console.log(`${old ? 'Updated' : 'Added'} ${j!.id} in ${base(room)}. Tiny HQ will keep it moving until: job done ${j!.id}`);
       const empty = emptySections(readFileSync(bp, 'utf8'));
@@ -206,7 +216,7 @@ switch (cmd) {
     updateAsks(asksPath(MANAGER_NOTES_DIR), (all) => all.filter((a) => a.job !== j.id));
     const watch = holdWatch(j.id, j.title, what.slice(0, 300), until!, JOB_CLI);
     saveSchedule(SCHEDULE, [...loadSchedule(SCHEDULE).filter((t) => t.id !== watch.id), watch]);
-    console.log(`${j.id} is held until ${new Date(until!).toLocaleString('en-GB')}: waiting for ${what}. No nudges and no button for the owner; it resumes by itself then. The office added a watch for it to the timetable ("${watch.title}", every 2 hours until then; it goes when the job does). To end the hold early: job go ${j.id}`);
+    console.log(`${j.id} is held until ${new Date(until!).toLocaleString('en-GB')}: waiting for ${what}. No nudges and no button for the owner; it resumes by itself then. Tiny HQ added a watch for it to the timetable ("${watch.title}"): the checker looks once, when the hold ends, and the watch goes when the job does. To end the hold early: job go ${j.id}`);
     break;
   }
   case 'rank': {
@@ -252,12 +262,13 @@ switch (cmd) {
     const how = rest.slice(2).join(' ').replace(/[\x00-\x1f\x7f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 300);
     if (!how) fail('Say where it is (a file path, the message you sent, a link): job delivered <id> <number> "<where it is>"');
     put({ ...j, owed: (j.owed ?? []).map((o) => (o === item ? { ...o, delivered: Date.now(), how } : o)), updatedAt: j.status === 'done' ? j.updatedAt : Date.now() }); // a done job keeps its time, so its check isn't sent twice
-    const left = openOwed(j).length - 1;
+    const left = openOwed(j).filter((o) => o !== item).length; // not "- 1": this one may already have been delivered
     console.log(`Delivered on ${j.id}: ${item!.what}.${left ? ` Still owed: ${left}.` : ' Nothing else owed.'}`);
     break;
   }
   case 'ready': {
     const j = find(rest[0]);
+    const desk = takeDesk();
     const proof = rest.slice(1).join(' ').replace(/[\x00-\x1f\x7f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 500);
     if (!proof) fail('usage: job ready <id> "<what you checked, how, and on which device>"');
     const itemsLeft = openItems(j);
@@ -266,14 +277,17 @@ switch (cmd) {
     const owedNow = openOwed(j);
     if (owedNow.length)
       fail(`Not ready: ${j.id} still owes what was promised:\n${owedNow.map((o) => `  ${(j.owed ?? []).indexOf(o) + 1}. ${o.what}`).join('\n')}\nDeliver each, run job delivered ${j.id} <number> "<where it is>", then job ready ${j.id} "<proof>".`);
+    const noDesk = deskMissing(j, listDesk(DATA_DIR).reports, desk, CLI_NAME);
+    if (noDesk) fail(`Not ready: ${noDesk.replace(` done ${j.id} --desk`, ` ready ${j.id} "<proof>" --desk`)}`);
     const { waitingFor: _w, holdFor: _hf, holdUntil: _hu, ...fin } = j;
-    put({ ...fin, status: 'ready', readyProof: proof, updatedAt: Date.now() });
+    put({ ...fin, status: 'ready', readyProof: proof, deskReport: desk, updatedAt: Date.now() });
     updateAsks(asksPath(MANAGER_NOTES_DIR), (all) => all.filter((a) => a.job !== fin.id));
     dropWatch(j.id);
     console.log(`${j.id} is marked ready for verification. Once Tiny HQ's check passes, it closes to done automatically.`);
     break;
   }
   case 'done': {
+    const desk = takeDesk();
     const j = find(rest[0]);
     if (j.status === 'done') {
       console.log(`${j.id} is already done.`); // no rewrite: Tiny HQ's work check (src/team/work-check.ts) reads it once
@@ -285,8 +299,11 @@ switch (cmd) {
     const owedNow = openOwed(j);
     if (owedNow.length)
       fail(`Not done: ${j.id} still owes what was promised:\n${owedNow.map((o) => `  ${(j.owed ?? []).indexOf(o) + 1}. ${o.what}`).join('\n')}\nDeliver each, run job delivered ${j.id} <number> "<where it is>", then job done ${j.id}.`);
+    // A job marked ready already carries its report.
+    const noDesk = j.deskReport && !desk ? undefined : deskMissing(j, listDesk(DATA_DIR).reports, desk, CLI_NAME);
+    if (noDesk) fail(`Not done: ${noDesk}`);
     const { waitingFor: _w, holdFor: _hf, holdUntil: _hu, ...fin } = j;
-    put({ ...fin, status: 'done', updatedAt: Date.now() });
+    put({ ...fin, status: 'done', ...(desk ? { deskReport: desk } : {}), updatedAt: Date.now() });
     updateAsks(asksPath(MANAGER_NOTES_DIR), (all) => all.filter((a) => a.job !== fin.id));
     dropWatch(j.id);
     console.log(`${j.id} is done. Once the room is quiet, Tiny HQ checks the work against the owner's words and sends it back if something is missing.`);

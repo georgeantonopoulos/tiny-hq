@@ -123,12 +123,15 @@ test('the low-disk alert names what grew since the most was free this week', asy
   assert.match(src, /shortText\(after, kept, await whatGrew\(/, 'the alert carries what grew');
 });
 
-test('a disk falling fast is told again at once, not 6 hours later', () => {
+test('the disk warning comes once a day, at once only under 50 GB', () => {
   const t = 1_000_000_000;
-  assert.equal(dueToTell(t, 40 * GB, 0, Infinity), true, 'first time short');
-  assert.equal(dueToTell(t + 60_000, 35 * GB, t, 40 * GB), false, 'a small fall within 6 hours waits');
-  assert.equal(dueToTell(t + 60_000, 30 * GB, t, 40 * GB), true, 'a further 10 GB fall is told at once');
-  assert.equal(dueToTell(t + TELL_EVERY_MS, 40 * GB, t, 40 * GB), true, 'still short after 6 hours');
+  assert.equal(dueToTell(t, 90 * GB, 0, Infinity), true, 'first time short');
+  assert.equal(dueToTell(t + 60_000, 70 * GB, t, 90 * GB), false, 'a 20 GB fall above 50 GB waits for the day');
+  assert.equal(dueToTell(t + 60_000, 45 * GB, t, 60 * GB), true, 'crossing under 50 GB is told at once');
+  assert.equal(dueToTell(t + 60_000, 35 * GB, t, 40 * GB), false, 'a small fall under 50 GB waits');
+  assert.equal(dueToTell(t + 60_000, 30 * GB, t, 40 * GB), true, 'a further 10 GB fall under 50 GB is told at once');
+  assert.equal(dueToTell(t + TELL_EVERY_MS - 60_000, 90 * GB, t, 90 * GB), false, 'not again within the day');
+  assert.equal(dueToTell(t + TELL_EVERY_MS, 90 * GB, t, 90 * GB), true, 'still short after a day');
 });
 
 test('hovering just over the line does not make the next dip news again', async () => {
@@ -137,4 +140,19 @@ test('hovering just over the line does not make the next dip news again', async 
   assert.ok(RESET_GB > LOW_GB);
   assert.equal(backOver((LOW_GB + 1) * GB), false, 'a hair over the line keeps the last telling');
   assert.equal(backOver(RESET_GB * GB), true, 'back over the reset line: the next drop is news');
+});
+
+test('a disk-sizes.json that is not a list of samples reads as none, and the next sample still saves', async () => {
+  const { loadSamples, addSample, baseline } = await import('../src/team/disk-growth.ts');
+  const file = join(mkdtempSync(join(tmpdir(), 'disk-sizes-')), 'disk-sizes.json');
+  for (const bad of ['{}', 'null', '"x"', '{"at":1}']) {
+    writeFileSync(file, bad);
+    assert.deepEqual(loadSamples(file), [], bad);
+  }
+  writeFileSync(file, JSON.stringify([null, { at: 5 }, { at: 6, free: 9, sizes: { '/a': 1 } }, 'x']));
+  assert.deepEqual(loadSamples(file), [{ at: 6, free: 9, sizes: { '/a': 1 } }], 'broken entries are dropped');
+  assert.equal(baseline(loadSamples(file), 7)!.at, 6);
+  writeFileSync(file, '{}');
+  addSample(file, { at: 10, free: 1, sizes: {} });
+  assert.equal(loadSamples(file).length, 1);
 });

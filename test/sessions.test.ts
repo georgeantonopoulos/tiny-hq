@@ -173,6 +173,13 @@ test('the installed Claude version is read from where `claude` on PATH points', 
   symlinkSync(join(root, 'versions', '9.9.9'), join(root, 'bin', 'claude'));
   assert.equal(installedClaudeVersion('claude', `/nonexistent:${join(root, 'bin')}`), '9.9.9');
   assert.equal(installedClaudeVersion('claude', '/nonexistent'), undefined);
+  // Since 2.1.349 Claude installs as an app bundle under versions/bundles/.
+  const app = join(root, 'versions', 'bundles', '9.9.10@abc.def', 'claude.app', 'Contents', 'MacOS');
+  mkdirSync(app, { recursive: true });
+  writeFileSync(join(app, 'claude'), '');
+  mkdirSync(join(root, 'bin2'));
+  symlinkSync(join(app, 'claude'), join(root, 'bin2', 'claude'));
+  assert.equal(installedClaudeVersion('claude', join(root, 'bin2')), '9.9.10');
 });
 
 test("a long-attached screen stays ready after its switch to full screen scrolls out of the backlog", async () => {

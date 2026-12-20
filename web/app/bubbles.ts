@@ -5,8 +5,9 @@
 //   ?  they need the owner to answer something: tap it for the question, with Approve / No
 //      or, for a multiple-choice question, one button per option.
 //   !  they said something new: tap it to read the whole message in a bubble that
-//      scrolls inside itself when it's long. Once read, the marker goes until they
-//      say something new (the whole conversation is in their room).
+//      scrolls inside itself when it's long. Once read, it stays as a faded "!" that
+//      opens the same message again (clicking away must not lose it for good), until they
+//      start working or say something new.
 //   ✋ their Claude is stopped on a permission prompt (or its own question) in their room:
 //      tap it to open the room and answer there (otherwise only the room card says so).
 //   …  they're working right now (dots like a typing indicator): tap to open their room.
@@ -569,7 +570,7 @@ export class Bubbles {
   }
 
   private wanted(p: Person): boolean {
-    return !!p.ask || !!p.blocked || p.working || (!!p.line && !this.isRead(p.speaker.id, p.line.text, p.line.at)) || this.panel?.id === p.speaker.id;
+    return !!p.ask || !!p.blocked || p.working || !!p.line || this.panel?.id === p.speaker.id;
   }
 
   private forget(id: string): void {
@@ -583,11 +584,14 @@ export class Bubbles {
   private refreshMark(p: Person, pop = false): void {
     const id = p.speaker.id;
     const unread = !!p.line && !this.isRead(id, p.line.text, p.line.at);
-    const badges: ('wait' | 'q' | 'new' | 'work')[] = [];
+    const badges: ('wait' | 'q' | 'new' | 'old' | 'work')[] = [];
     if (p.blocked) badges.push('wait');
     if (p.ask) badges.push('q');
     if (unread) badges.push('new');
     if (p.working) badges.push('work');
+    // Read already: a faded "!" brings the message back, until something newer takes its place.
+    // Only for a day, so the floor doesn't fill with every room's old news.
+    else if (p.line && !unread && !p.ask && !p.blocked && Date.now() - Date.parse(p.line.at) < 24 * 3600_000) badges.push('old');
     const held = p.ask?.held;
     const shape = badges.join(' ') + (p.blocked ? `|${p.blocked}` : '') + (held ? `|held${held}` : '');
     if (shape !== p.shape) {
@@ -598,7 +602,7 @@ export class Bubbles {
         btn.className = `badge ${b}${b === 'q' && held ? ' held' : ''}`;
         if (b === 'work') btn.append(...[0, 1, 2].map(() => document.createElement('i'))); // three bouncing dots
         else btn.textContent = b === 'wait' ? '✋' : b === 'q' ? (held ? '🕐' : '?') : '!';
-        const label = b === 'wait' ? `${p.speaker.name} is waiting for your OK (${p.blocked}): open their room` : b === 'q' && held ? `${p.speaker.name} has a question for your ${hhmm(held)} list: answer now if you like` : b === 'q' ? `${p.speaker.name} has a question for you` : b === 'new' ? `New from ${p.speaker.name}: read it` : `${p.speaker.name} is working: open their room`;
+        const label = b === 'old' ? `${p.speaker.name}'s last message: read it again` : b === 'wait' ? `${p.speaker.name} is waiting for your OK (${p.blocked}): open their room` : b === 'q' && held ? `${p.speaker.name} has a question for your ${hhmm(held)} list: answer now if you like` : b === 'q' ? `${p.speaker.name} has a question for you` : b === 'new' ? `New from ${p.speaker.name}: read it` : `${p.speaker.name} is working: open their room`;
         btn.title = label;
         btn.setAttribute('aria-label', label);
         btn.addEventListener('click', (e) => {
@@ -734,11 +738,16 @@ function save(key: string, d: Record<string, string>): void {
   }
 }
 
+// __bold__ marks only: a pair around words, set off by spaces or brackets. Every "__" used to go, which turned
+// /x/__init__.py into /x/init.py, so the path shown (and opened in Finder) was not the real one.
+const UNDERSCORE_BOLD = /(^|[\s(])__(?=[^\s_])((?:(?!__)[^\n])+)(?<=\S)__(?=[\s),;:!?]|\.(?:\s|$)|$)/gm;
+
 // A passing line: no markdown, one paragraph.
 export function tidy(s: string): string {
   return s
     .replace(/```[\s\S]*?```/g, ' ')
-    .replace(/\*\*|__|`|^#+\s*/gm, '')
+    .replace(UNDERSCORE_BOLD, '$1$2')
+    .replace(/\*\*|`|^#+\s*/gm, '')
     .replace(/^\s*[-*•]\s+/gm, '')
     .replace(/\[([^\]]+)\]\(([^)]+)\)/g, '$1')
     .replace(/^\*(.+)\*$/s, '$1')
@@ -787,7 +796,8 @@ export function linkify(el: HTMLElement, text: string): void {
 export function readable(s: string): string {
   const t = s
     .replace(/```[a-z]*\n?/gi, '')
-    .replace(/\*\*|__|`/g, '')
+    .replace(UNDERSCORE_BOLD, '$1$2')
+    .replace(/\*\*|`/g, '')
     .replace(/(^|[\s(])\*([^*\n]+)\*(?=[\s).,;:!?]|$)/gm, '$1$2') // *emphasis*
     .replace(/^#+\s*/gm, '')
     .replace(/^(\s*)[-*]\s+/gm, '$1• ')

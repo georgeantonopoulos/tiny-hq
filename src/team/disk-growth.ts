@@ -67,7 +67,10 @@ export function measure(dirs: string[]): Promise<Record<string, number>> {
 export const samplesPath = (dataDir: string) => join(dataDir, 'disk-sizes.json');
 export function loadSamples(path: string): Sample[] {
   try {
-    return JSON.parse(readFileSync(path, 'utf8')) as Sample[];
+    // Only real samples: a file that isn't a list, or an entry missing a part, would throw in the tick.
+    const all: unknown = JSON.parse(readFileSync(path, 'utf8'));
+    if (!Array.isArray(all)) return [];
+    return all.filter((s): s is Sample => !!s && typeof s === 'object' && typeof s.at === 'number' && typeof s.free === 'number' && !!s.sizes && typeof s.sizes === 'object' && !Array.isArray(s.sizes));
   } catch {
     return [];
   }

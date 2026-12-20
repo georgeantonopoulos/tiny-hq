@@ -81,10 +81,22 @@ export function measure(since: number, root = join(homedir(), '.claude', 'projec
   return out;
 }
 
+/** Where the count starts: `--hours N` back from now, else the last 7 days. Undefined when N isn't a number above 0
+ *  (a NaN start compares false with every date, so every transcript ever written would be read and counted). */
+export function sinceOf(argv: string[], now = Date.now()): number | undefined {
+  const i = argv.indexOf('--hours');
+  if (i < 0) return now - 7 * 24 * 3_600_000;
+  const hours = Number(argv[i + 1] ?? NaN);
+  return Number.isFinite(hours) && hours > 0 ? now - hours * 3_600_000 : undefined;
+}
+
 const isMain = process.argv[1]?.endsWith('usage.ts');
 if (isMain) {
-  const i = process.argv.indexOf('--hours');
-  const since = Date.now() - (i > 0 ? Number(process.argv[i + 1]) : 7 * 24) * 3_600_000;
+  const since = sinceOf(process.argv.slice(2));
+  if (since === undefined) {
+    console.error('usage: usage [--hours <a number above 0>]');
+    process.exit(2);
+  }
   const rows = [...measure(since)].map(([room, t]) => ({ room, t, w: weight(t) })).sort((a, b) => b.w - a.w);
   const all = rows.reduce((n, r) => n + r.w, 0) || 1;
   console.log(`Since ${new Date(since).toLocaleString('en-GB')}, from the transcripts (share is weighted: cache re-reads count a tenth).`);

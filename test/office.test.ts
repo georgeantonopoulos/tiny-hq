@@ -301,3 +301,16 @@ test('timetable: tasks come due once per slot, catch up after sleep, respect on/
   assert.equal(parseTime('24:00'), undefined);
   assert.equal(parseTime('07:05'), '07:05');
 });
+
+test('schedule add refuses an end day or minute it cannot read, instead of dropping it and running for ever', async () => {
+  const { spawnSync } = await import('node:child_process');
+  const data = mkdtempSync(join(tmpdir(), 'sched-'));
+  const cli = (...a: string[]) => spawnSync(process.execPath, ['--experimental-strip-types', '--disable-warning=ExperimentalWarning', join(import.meta.dirname, '..', 'src', 'cli', 'schedule.ts'), ...a], { env: { ...process.env, CM_DATA_DIR: data }, encoding: 'utf8' });
+  const bad = cli('add', 'watch-x', 'Watch X', '--daily', '09:00', '--until', '12/12', '--', 'look');
+  assert.equal(bad.status, 2);
+  assert.match(bad.stderr, /--until/);
+  assert.equal(cli('add', 'watch-x', 'Watch X', '--every', '2', '--minute', '75', '--', 'look').status, 2);
+  assert.match(cli('list').stdout, /No scheduled tasks/);
+  assert.equal(cli('add', 'watch-x', 'Watch X', '--daily', '09:00', '--until', '2026-12-12', '--', 'look').status, 0);
+  assert.match(cli('list').stdout, /watch-x.*until 2026-12-12/);
+});

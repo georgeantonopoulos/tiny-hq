@@ -1,7 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { CHECK_MS, checkLine, decide, describeJobs, GAP_MS, MAX_NUDGES_PER_DAY, noSessionManagerLine, nudged, nudgeLine, openItems, QUIET_MS, startJobPrompt, stuckManagerLine, validJob, type Job } from '../src/team/jobs.ts';
 import { localDay } from '../src/team/schedule.ts';
+import { fileReport } from '../src/team/desk.ts';
 
 const now = new Date(2026, 10, 7, 15, 0).getTime();
 const job: Job = validJob({ id: 'pebble-beta', room: '/Users/g/Dev/Watch Face', title: 'Pebble in testing', done: 'the testers shows Day 1', status: 'active', createdAt: 1, updatedAt: 1 })!;
@@ -165,12 +167,15 @@ test('proposed and ready tasks are never nudged; checklists survive reload and s
   const goPrompt = startJobPrompt(proposed, '/b/video-refresh.md');
   assert.match(goPrompt, /1-click Go/);
   assert.match(goPrompt, /Checklist: \(1\) Capture new 1\.6 clip/);
+  // The Go prompt numbers items as `job check <id> done <number>` counts them: by place in the whole list, ticked ones included.
+  const secondOpen = validJob({ ...proposed, items: [{ text: 'Already ticked', at: 1, done: true, proof: 'seen' }, { text: 'Still to do', at: 1 }] })!;
+  assert.match(startJobPrompt(secondOpen, '/b/video-refresh.md'), /Checklist: \(2\) Still to do/);
   assert.match(nudgeLine({ ...proposed, status: 'active' }, '/c/job'), /Checklist left on this task: \(1\) Capture new 1\.6 clip/);
-  const ready = validJob({ ...proposed, status: 'ready', readyProof: 'Checked on Mac Chrome + Pixel' })!;
+  const ready = validJob({ ...proposed, status: 'ready', readyProof: 'Checked on Mac Chrome + a phone' })!;
   assert.equal(ready.status, 'ready');
-  assert.equal(ready.readyProof, 'Checked on Mac Chrome + Pixel');
+  assert.equal(ready.readyProof, 'Checked on Mac Chrome + a phone');
   assert.equal(decide(ready, quiet, now), 'none', 'ready tasks wait for verification');
-  assert.match(describeJobs([ready], (p) => p), /READY FOR CHECK: Checked on Mac Chrome \+ Pixel/);
+  assert.match(describeJobs([ready], (p) => p), /READY FOR CHECK: Checked on Mac Chrome \+ a phone/);
 });
 
 test('CLI: job propose, check add/done, ready and done enforce checklist completion', async () => {
@@ -189,7 +194,7 @@ test('CLI: job propose, check add/done, ready and done enforce checklist complet
     });
   const p = run('propose', 'landing-clip', room, 'Refresh clip', '--done', 'Clip live', '--check', 'Record 1.6 clip', '--check', 'Test mobile width');
   assert.equal(p.status, 0, p.stderr);
-  assert.match(p.stdout, /1-click Go/);
+  assert.match(p.stdout, /Go on the room's card/);
   let saved = loadJobs(join(data, 'manager', 'jobs.json'))[0]!;
   assert.equal(saved.status, 'proposed');
   assert.equal(saved.items?.length, 2);
@@ -199,13 +204,14 @@ test('CLI: job propose, check add/done, ready and done enforce checklist complet
   assert.equal(run('ready', 'landing-clip', 'Checked on Mac').status, 2);
   assert.equal(run('done', 'landing-clip').status, 2);
   assert.equal(run('check', 'landing-clip', 'done', '1', '/tmp/clip.mp4').status, 0);
-  assert.equal(run('check', 'landing-clip', 'done', '2', 'Pixel screenshot').status, 0);
+  assert.equal(run('check', 'landing-clip', 'done', '2', 'phone screenshot').status, 0);
   assert.equal(run('check', 'landing-clip', 'done', '3', 'live on example.com').status, 0);
-  const r = run('ready', 'landing-clip', 'Seen on Mac Chrome and Pixel');
+  const desk = fileReport(data, 'The 1.6 clip is live', '# live', 'Room');
+  const r = run('ready', 'landing-clip', 'Seen on Mac Chrome and a phone', '--desk', desk.id);
   assert.equal(r.status, 0, r.stderr);
   saved = loadJobs(join(data, 'manager', 'jobs.json'))[0]!;
   assert.equal(saved.status, 'ready');
-  assert.equal(saved.readyProof, 'Seen on Mac Chrome and Pixel');
+  assert.equal(saved.readyProof, 'Seen on Mac Chrome and a phone');
 });
 
 test('Go prompt numbers checklist items the way job check counts them, and rank survives the jobs file', () => {
@@ -213,4 +219,26 @@ test('Go prompt numbers checklist items the way job check counts them, and rank 
   assert.equal(j.rank, 3);
   assert.match(startJobPrompt(j, '/b/list.md'), /Checklist: \(2\) second/);
   assert.equal(validJob({ ...j, rank: 0 })!.rank, undefined);
+});
+
+// `job propose` says the Go is on the room's card, so the card must draw one for each proposed task of that room.
+test("a proposed task has its Go on the room's card", () => {
+  const main = readFileSync(new URL('../web/app/main.ts', import.meta.url), 'utf8');
+  const card = main.slice(main.indexOf('function showCard('), main.indexOf("api.boardStart(j.id)") + 200);
+  assert.match(card, /j\.status === 'proposed'/);
+  assert.match(card, /api\.boardStart\(j\.id\)/);
+  assert.match(card, /'Go'/);
+});
+
+test('a waiting job whose button was answered or closed never says a button waits', async () => {
+  const { buttonUp, describeJobs, checkLine } = await import('../src/team/jobs.ts');
+  const j = { id: 'w1', room: '/r', title: 'T', done: 'd', status: 'waiting', waitingFor: 'Approve (button abc over my head)', createdAt: 0, updatedAt: 0 } as never;
+  assert.equal(buttonUp(j, [{ job: 'w1' }]), true);
+  assert.equal(buttonUp(j, [{ forJob: 'w1' }]), true);
+  assert.equal(buttonUp(j, []), false);
+  assert.match(describeJobs([j], (p) => p, Date.now(), []), /no button is up/);
+  assert.doesNotMatch(describeJobs([j], (p) => p, Date.now(), [{ job: 'w1' }]), /no button is up/);
+  assert.match(checkLine(j, 'job', 'b', true), /no button is up/);
+  const board = readFileSync(new URL('../web/app/board.ts', import.meta.url), 'utf8');
+  assert.match(board, /buttonUp === false \? \{ label: 'No button up'/);
 });

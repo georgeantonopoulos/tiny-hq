@@ -8,7 +8,7 @@ import { parseUsage, plan, STALE_MS, type Usage } from '../src/team/budget.ts';
 import { FIRST_STEP_LATE_MS, lateFirstSteps, pickRoom, ROOM_GAP_MS, START_GAP_MS, stepLine, whyNoStep, type Candidate } from '../src/team/autonomy.ts';
 import { managerLine, KEEP_ON_MANAGER, parseResult } from '../src/team/checks.ts';
 import { describeScore, managerScore, jobsScore } from '../src/team/scorecard.ts';
-import { holdWatchId } from '../src/team/schedule.ts';
+import { holdWatch, holdWatchId, holdWatchState } from '../src/team/schedule.ts';
 import { validJob, type Job } from '../src/team/jobs.ts';
 
 const now = Date.parse('2026-11-09T20:15:00Z');
@@ -158,4 +158,18 @@ test("a new goal gets its first step even when busy rooms hold every place, and 
   assert.match(whyNoStep(late, 'week 15% used', false), /busy/);
   assert.match(whyNoStep(c('/x'), 'week 95% used', false), /allowance had no room \(week 95% used\)/);
   assert.match(whyNoStep(c('/x', { hasJob: true }), '', true), /on-call/);
+});
+
+test('a hold watch looks once, when the hold ends, and a closed job\'s watch goes', () => {
+  const end = 10_000_000;
+  const w = holdWatch('site-review', 'Site 1.5 release', 'review verdict', end, 'job', 1);
+  const held = [{ id: 'site-review', status: 'active', holdUntil: end }];
+  assert.equal(holdWatchState(w, held, end - 60_000), 'wait', 'not before the hold ends');
+  assert.equal(holdWatchState(w, held, end + 60_000), 'due', 'once the hold has ended');
+  assert.equal(holdWatchState({ ...w, lastRun: end + 120_000 }, held, end + 3 * 3600_000), 'drop', 'only once');
+  assert.equal(holdWatchState(w, [{ ...held[0]!, status: 'done' }], end - 60_000), 'drop', 'a closed job (× included)');
+  assert.equal(holdWatchState(w, [], end - 60_000), 'drop', 'a job that is gone');
+  assert.equal(holdWatchState(w, [{ id: 'site-review', status: 'active' }], end - 60_000), 'drop', 'a job no longer held');
+  const src = readFileSync(new URL('../src/daemon/main.ts', import.meta.url), 'utf8');
+  assert.match(src, /isHoldWatch\(t\) \? holdWatchState\(t, allJobs, now\.getTime\(\)\) === 'due' : isDue\(t, now\)/, 'the tick follows the rule');
 });

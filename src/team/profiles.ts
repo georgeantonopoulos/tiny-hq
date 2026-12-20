@@ -22,7 +22,12 @@ export const siteKey = (s: string) => clean(s, 200).toLowerCase().replace(/^http
 export function loadProfiles(path: string): ProfileLine[] {
   try {
     const raw = JSON.parse(readFileSync(path, 'utf8')) as ProfileLine[];
-    return Array.isArray(raw) ? raw.filter((l) => l && typeof l.site === 'string' && typeof l.profile === 'string') : [];
+    // A line edited by hand may lack its how, by or date: fill them in, so listing never throws on a bad date.
+    return Array.isArray(raw)
+      ? raw
+          .filter((l) => l && typeof l.site === 'string' && typeof l.profile === 'string')
+          .map((l) => ({ site: l.site, profile: l.profile, how: typeof l.how === 'string' ? l.how : '', by: typeof l.by === 'string' && l.by ? l.by : 'a room', at: typeof l.at === 'number' && Number.isFinite(l.at) && Math.abs(l.at) <= 8.64e15 ? l.at : 0 }))
+      : [];
   } catch {
     return [];
   }
@@ -47,5 +52,5 @@ export function profileFor(list: ProfileLine[], site: string): ProfileLine | und
 
 export function renderProfiles(list: ProfileLine[]): string {
   if (!list.length) return 'No Chrome profiles noted yet. When you find which profile works for a site, add it: profiles set "<site>" "<profile>" --how "<how to reach it>".';
-  return list.map((l) => `${l.site}: ${l.profile} · ${l.how || 'how: not noted'} (noted by ${l.by}, ${new Date(l.at).toISOString().slice(0, 10)})`).join('\n');
+  return list.map((l) => `${l.site}: ${l.profile} · ${l.how || 'how: not noted'} (noted by ${l.by}${l.at ? `, ${new Date(l.at).toISOString().slice(0, 10)}` : ''})`).join('\n');
 }
