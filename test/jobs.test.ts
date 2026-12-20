@@ -171,11 +171,11 @@ test('proposed and ready tasks are never nudged; checklists survive reload and s
   const secondOpen = validJob({ ...proposed, items: [{ text: 'Already ticked', at: 1, done: true, proof: 'seen' }, { text: 'Still to do', at: 1 }] })!;
   assert.match(startJobPrompt(secondOpen, '/b/video-refresh.md'), /Checklist: \(2\) Still to do/);
   assert.match(nudgeLine({ ...proposed, status: 'active' }, '/c/job'), /Checklist left on this task: \(1\) Capture new 1\.6 clip/);
-  const ready = validJob({ ...proposed, status: 'ready', readyProof: 'Checked on Mac Chrome + Pixel' })!;
+  const ready = validJob({ ...proposed, status: 'ready', readyProof: 'Checked on Mac Chrome + a phone' })!;
   assert.equal(ready.status, 'ready');
-  assert.equal(ready.readyProof, 'Checked on Mac Chrome + Pixel');
+  assert.equal(ready.readyProof, 'Checked on Mac Chrome + a phone');
   assert.equal(decide(ready, quiet, now), 'none', 'ready tasks wait for verification');
-  assert.match(describeJobs([ready], (p) => p), /READY FOR CHECK: Checked on Mac Chrome \+ Pixel/);
+  assert.match(describeJobs([ready], (p) => p), /READY FOR CHECK: Checked on Mac Chrome \+ a phone/);
 });
 
 test('CLI: job propose, check add/done, ready and done enforce checklist completion', async () => {
@@ -204,14 +204,14 @@ test('CLI: job propose, check add/done, ready and done enforce checklist complet
   assert.equal(run('ready', 'landing-clip', 'Checked on Mac').status, 2);
   assert.equal(run('done', 'landing-clip').status, 2);
   assert.equal(run('check', 'landing-clip', 'done', '1', '/tmp/clip.mp4').status, 0);
-  assert.equal(run('check', 'landing-clip', 'done', '2', 'Pixel screenshot').status, 0);
+  assert.equal(run('check', 'landing-clip', 'done', '2', 'phone screenshot').status, 0);
   assert.equal(run('check', 'landing-clip', 'done', '3', 'live on example.com').status, 0);
   const desk = fileReport(data, 'The 1.6 clip is live', '# live', 'Room');
-  const r = run('ready', 'landing-clip', 'Seen on Mac Chrome and Pixel', '--desk', desk.id);
+  const r = run('ready', 'landing-clip', 'Seen on Mac Chrome and a phone', '--desk', desk.id);
   assert.equal(r.status, 0, r.stderr);
   saved = loadJobs(join(data, 'manager', 'jobs.json'))[0]!;
   assert.equal(saved.status, 'ready');
-  assert.equal(saved.readyProof, 'Seen on Mac Chrome and Pixel');
+  assert.equal(saved.readyProof, 'Seen on Mac Chrome and a phone');
 });
 
 test('Go prompt numbers checklist items the way job check counts them, and rank survives the jobs file', () => {

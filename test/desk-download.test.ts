@@ -8,11 +8,11 @@ import { downloadName, fileReport, reportPdf, reportSource, unreadCount } from '
 
 test('the source download is the Markdown as filed, named after the title, and leaves it unread', () => {
   const dir = mkdtempSync(join(tmpdir(), 'deskdl-'));
-  fileReport(dir, 'Tax: 2025/26 "review"', '# Hi\n\nYour refund is £3,349.80.', 'Lena', 1, 'aaaaaaaa');
+  fileReport(dir, 'Cost review "Q3"', '# Hi\n\nYour total is £120.50.', 'Room', 1, 'aaaaaaaa');
   const f = reportSource(dir, 'aaaaaaaa')!;
-  assert.equal(f.name, 'Tax 2025 26 review.md');
+  assert.equal(f.name, 'Cost review Q3.md');
   assert.match(f.type, /^text\/markdown/);
-  assert.match(f.body.toString(), /£3,349\.80/);
+  assert.match(f.body.toString(), /£120\.50/);
   assert.equal(unreadCount(dir), 1);
   assert.equal(reportSource(dir, 'zzzzzzzz'), undefined);
 });
@@ -27,7 +27,7 @@ test("a room's own .html page downloads as itself", () => {
 
 test('the PDF is the designed page, made once and kept', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'deskdl-'));
-  fileReport(dir, 'Money', '# Money\n\nAll fine.', 'Lena', 1, 'cccccccc');
+  fileReport(dir, 'Money', '# Money\n\nAll fine.', 'Room', 1, 'cccccccc');
   const seen: string[] = [];
   const render = async (html: string) => (seen.push(html), Buffer.from('%PDF-1.7 fake'));
   const a = (await reportPdf(dir, 'cccccccc', render))!;

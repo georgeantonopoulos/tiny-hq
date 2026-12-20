@@ -21,14 +21,14 @@ test('job done and job ready are refused without a desk report filed since the j
   assert.match(bare.stderr, /desk add[\s\S]*--desk <report id>/);
   assert.equal(cli('done', 'clip', '--desk', 'nosuch1').status, 2);
   assert.match(cli('done', 'clip', '--desk', old.id).stderr, /filed before job clip started/);
-  const notReady = cli('ready', 'clip', 'seen on Pixel');
+  const notReady = cli('ready', 'clip', 'seen on a phone');
   assert.equal(notReady.status, 2);
   assert.match(notReady.stderr, /ready clip "<proof>" --desk/);
   const r = fileReport(data, 'The clip is live', '# live', 'Room');
-  assert.equal(cli('ready', 'clip', 'seen', 'on', 'Pixel', '--desk', r.id).status, 0);
+  assert.equal(cli('ready', 'clip', 'seen', 'on', 'a', 'phone', '--desk', r.id).status, 0);
   const ready = loadJobs(join(data, 'manager', 'jobs.json'))[0]!;
   assert.equal(ready.deskReport, r.id);
-  assert.equal(ready.readyProof, 'seen on Pixel', '--desk is not part of the proof');
+  assert.equal(ready.readyProof, 'seen on a phone', '--desk is not part of the proof');
   assert.equal(cli('done', 'clip').status, 0, 'a ready job already carries its report');
   assert.equal(loadJobs(join(data, 'manager', 'jobs.json'))[0]!.status, 'done');
 });

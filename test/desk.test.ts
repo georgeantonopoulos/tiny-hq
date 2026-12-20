@@ -176,7 +176,7 @@ test('a report shows its pictures: inlined at filing, drawn as captioned figures
   assert.equal(accentFor('Research and answers'), accentFor('Research and answers'));
 });
 
-// A room filed with --folder "/Volumes/Macintosh HD/…/Notes": the report went 8 folders down, past what
+// A room filing with --folder given as a disk path: the report went many folders down, past what
 // the page shows, so it was counted unread and could never be opened.
 test('a folder given as a disk path files under its last name, and the count matches what the page shows', () => {
   const dir = mkdtempSync(join(tmpdir(), 'desk-'));

@@ -5,7 +5,7 @@
 **New**
 
 - **A finished job ends with a report on your desk.** `job ready` and `job done` now need `--desk <report id>`, and refuse a report filed before the job began. Rooms are told this in their nudges and in the guide for rooms.
-- **Download any report** from the desk as Markdown or PDF, on whatever device you are on.
+- **Download any report** from the desk as Markdown or PDF, on whatever device you are on (the PDF needs Google Chrome installed on the Mac running Tiny HQ).
 - **Reports talk to you:** plain words, calm, short, with a glossary and charts where numbers are worth comparing.
 - **A proposed task shows on its room's card** with its own Go and Not now buttons.
 - **The whiteboard keeps the room's hand-in apart from the check result.** A job a room marks ready reads "Handed in", with the check's verdict beside it: passed, missing (with the findings), needs review, inconclusive, or "Recheck needed" when the job changed after the check began.
