@@ -1,11 +1,11 @@
 // A finished job ends with a report on the owner's desk: workers must not leave the owner to ask for it.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { fileReport } from '../src/team/desk.ts';
+import { deskDir, fileReport } from '../src/team/desk.ts';
 import { deskMissing, loadJobs, nudgeLine, startJobPrompt, validJob } from '../src/team/jobs.ts';
 
 const CLI = new URL('../src/cli/job.ts', import.meta.url).pathname;
@@ -38,4 +38,17 @@ test('every line that tells a room how to finish names the desk report', () => {
   for (const line of [nudgeLine(j, '/c/manager/job'), startJobPrompt(j)]) assert.match(line, /desk add[\s\S]*--desk <report id>/);
   assert.equal(deskMissing(j, [{ id: 'a', at: 2 }], 'a', 'job'), undefined);
   assert.equal(validJob({ ...j, deskReport: 'abc123' })!.deskReport, 'abc123');
+});
+
+test('a report whose file was deleted does not count as on the desk', () => {
+  const data = mkdtempSync(join(tmpdir(), 'desk-gone-'));
+  const room = mkdtempSync(join(tmpdir(), 'room-'));
+  const cli = (...a: string[]) => spawnSync(process.execPath, ['--experimental-strip-types', '--disable-warning=ExperimentalWarning', CLI, ...a], { env: { ...process.env, CM_DATA_DIR: data }, encoding: 'utf8' });
+  assert.equal(cli('add', 'clip', room, 'Landing clip', '--done', 'clip live').status, 0);
+  const r = fileReport(data, 'The clip is live', '# live', 'Room');
+  const walk = (d: string): string[] => readdirSync(d).flatMap((n) => (statSync(join(d, n)).isDirectory() ? walk(join(d, n)) : [join(d, n)]));
+  for (const f of walk(deskDir(data))) if (!/index\.json/.test(f)) rmSync(f);
+  const res = cli('done', 'clip', '--desk', r.id);
+  assert.equal(res.status, 2);
+  assert.match(res.stderr, /No report/);
 });

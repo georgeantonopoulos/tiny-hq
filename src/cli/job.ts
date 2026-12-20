@@ -24,7 +24,7 @@ import { checkOnlyOwner, takeOnlyOwner } from '../team/only-owner.ts';
 import { addAsk, asksPath, loadAsks, updateAsks } from '../team/asks.ts';
 import { normTarget } from '../team/posts.ts';
 import { holdWatch, holdWatchId, loadSchedule, saveSchedule, schedulePath } from '../team/schedule.ts';
-import { loadIndex } from '../team/desk.ts';
+import { listDesk } from '../team/desk.ts';
 import { deskMissing, briefPath, briefTemplate, CHECK_EVERY, MAX_ITEMS, MAX_OWED, MAX_WORDS, openItems, openOwed, trimOwed, describeJobs, emptySections, jobsPath, loadJobs, parseUntil, updateJobs, validJob, type CheckItem, type Job } from '../team/jobs.ts';
 
 const path = jobsPath(MANAGER_NOTES_DIR);
@@ -277,7 +277,7 @@ switch (cmd) {
     const owedNow = openOwed(j);
     if (owedNow.length)
       fail(`Not ready: ${j.id} still owes what was promised:\n${owedNow.map((o) => `  ${(j.owed ?? []).indexOf(o) + 1}. ${o.what}`).join('\n')}\nDeliver each, run job delivered ${j.id} <number> "<where it is>", then job ready ${j.id} "<proof>".`);
-    const noDesk = deskMissing(j, loadIndex(DATA_DIR), desk, CLI_NAME);
+    const noDesk = deskMissing(j, listDesk(DATA_DIR).reports, desk, CLI_NAME);
     if (noDesk) fail(`Not ready: ${noDesk.replace(` done ${j.id} --desk`, ` ready ${j.id} "<proof>" --desk`)}`);
     const { waitingFor: _w, holdFor: _hf, holdUntil: _hu, ...fin } = j;
     put({ ...fin, status: 'ready', readyProof: proof, deskReport: desk, updatedAt: Date.now() });
@@ -300,7 +300,7 @@ switch (cmd) {
     if (owedNow.length)
       fail(`Not done: ${j.id} still owes what was promised:\n${owedNow.map((o) => `  ${(j.owed ?? []).indexOf(o) + 1}. ${o.what}`).join('\n')}\nDeliver each, run job delivered ${j.id} <number> "<where it is>", then job done ${j.id}.`);
     // A job marked ready already carries its report.
-    const noDesk = j.deskReport && !desk ? undefined : deskMissing(j, loadIndex(DATA_DIR), desk, CLI_NAME);
+    const noDesk = j.deskReport && !desk ? undefined : deskMissing(j, listDesk(DATA_DIR).reports, desk, CLI_NAME);
     if (noDesk) fail(`Not done: ${noDesk}`);
     const { waitingFor: _w, holdFor: _hf, holdUntil: _hu, ...fin } = j;
     put({ ...fin, status: 'done', ...(desk ? { deskReport: desk } : {}), updatedAt: Date.now() });
