@@ -337,7 +337,7 @@ export async function tidyDiskIfLow(dataDir: string, projects: string[], now = D
     }
     return undefined;
   }
-  if (lastTold && before < URGENT_GB * GB && before <= lastToldFree - TELL_DROP_GB * GB) lastLook = 0; // falling fast: look now, not in an hour
+  if (lastTold && before < URGENT_GB * GB && (lastToldFree >= URGENT_GB * GB || before <= lastToldFree - TELL_DROP_GB * GB)) lastLook = 0; // falling fast: look now, not in an hour
   if (now - lastLook < EVERY_MS) return undefined;
   if (running) return undefined; // the last run is still measuring or clearing
   lastLook = now;

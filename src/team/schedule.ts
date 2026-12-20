@@ -140,7 +140,8 @@ export function describeWhen(w: When): string {
 // when the hold ends (checking every 2 hours cost far more than it found); `holdWatchState` is
 // the rule the tick follows.
 export const holdWatchId = (jobId: string) => `hold-${jobId}`.slice(0, 41);
-export const isHoldWatch = (t: Pick<Task, 'id'>) => t.id.startsWith('hold-');
+// A watch is made by `holdWatch` (createdBy 'office'); a task someone else added that happens to start with hold- is theirs.
+export const isHoldWatch = (t: Pick<Task, 'id' | 'createdBy'>) => t.id.startsWith('hold-') && t.createdBy === 'office';
 /** A hold watch: `due` once its job's hold has ended and it hasn't looked since; `wait` before
  *  that; `drop` (the tick takes it off the timetable) when its job is closed, gone or not held,
  *  or it already looked. A closed job's watch never runs again, however it was closed. */
