@@ -135,17 +135,29 @@ export function describeWhen(w: When): string {
   return w.everyHours === 1 ? `Every hour at ${mm}` : `Every ${w.everyHours} hours at ${mm}`;
 }
 
-// A held job watches for its own event (Lesson 1, in code rather than in the manager's memory):
-// `job hold` adds this task, `job go` / `job done` take it away. Every 2 hours until the
-// hold ends; the office's checker does the looking, so the manager only hears when it happened.
+// A held job watches for its own event: `job hold` adds this task, `job go` / `job done` take it
+// away. The checker does the looking, so your manager only hears when it happened. It looks once,
+// when the hold ends (checking every 2 hours cost far more than it found); `holdWatchState` is
+// the rule the tick follows.
 export const holdWatchId = (jobId: string) => `hold-${jobId}`.slice(0, 41);
+export const isHoldWatch = (t: Pick<Task, 'id'>) => t.id.startsWith('hold-');
+/** A hold watch: `due` once its job's hold has ended and it hasn't looked since; `wait` before
+ *  that; `drop` (the tick takes it off the timetable) when its job is closed, gone or not held,
+ *  or it already looked. A closed job's watch never runs again, however it was closed. */
+export function holdWatchState(t: Task, jobs: { id: string; status: string; holdUntil?: number }[], now: number): 'due' | 'wait' | 'drop' {
+  const job = jobs.find((j) => holdWatchId(j.id) === t.id);
+  if (!job || job.status === 'done' || !job.holdUntil) return 'drop';
+  if ((t.lastRun ?? 0) >= job.holdUntil) return 'drop';
+  if (now < job.holdUntil) return 'wait';
+  return t.enabled ? 'due' : 'wait';
+}
 export function holdWatch(jobId: string, title: string, waitingFor: string, until: number, cli: string, now = Date.now()): Task {
   const end = new Date(until);
   return {
     id: holdWatchId(jobId),
     title: `Watch: ${title}`.slice(0, 80),
-    when: { everyHours: 2, minute: (now / 60_000) % 60 | 0 },
-    prompt: `Job ${jobId} ("${title}") is on hold, waiting for: ${waitingFor}. Has it happened? Look in email (if connected), or in the room's last action on the status page (status.md). When it has, the manager runs ${cli} go ${jobId}, tells the room its next step by SendMessage, and updates their notebook; if not, nothing to do.`,
+    when: { everyHours: 2, minute: (now / 60_000) % 60 | 0 }, // shown only; holdWatchState decides when it runs
+    prompt: `Job ${jobId} ("${title}") was on hold until now, waiting for: ${waitingFor}. Has it happened? Look in email (if connected), or in the room's last action on the status page (status.md). When it has, your manager runs ${cli} go ${jobId}, tells the room its next step by SendMessage, and updates their notebook; if not, nothing to do.`,
     enabled: true,
     until: localDay(end),
     since: now,

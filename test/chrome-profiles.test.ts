@@ -20,6 +20,16 @@ test('rooms note and look up which Chrome profile holds a sign-in', () => {
   assert.throws(() => setProfile(path, { site: '', profile: 'x', how: '', by: '' }), /site and a profile/);
 });
 
+test('a line written by hand without its date or "how" is still listed, not a crash', async () => {
+  const { writeFileSync } = await import('node:fs');
+  const path = join(mkdtempSync(join(tmpdir(), 'prof-')), 'chrome-profiles.json');
+  writeFileSync(path, JSON.stringify([{ site: 'pypi.org', profile: 'Personal' }, { site: 'x.com', profile: 'Work', how: 7, by: null, at: 'yesterday' }, 'junk']));
+  const list = loadProfiles(path);
+  assert.equal(list.length, 2);
+  assert.match(renderProfiles(list), /pypi\.org: Personal · how: not noted \(noted by a room\)/);
+  assert.match(renderProfiles(list), /x\.com: Work · how: not noted/);
+});
+
 test('rooms and the manager are told to check it before any web console', () => {
   assert.match(readFileSync(new URL('../skills/theoffice/SKILL.md', import.meta.url), 'utf8'), /manager\/profiles <site>/);
   assert.match(readFileSync(new URL('../manager/CLAUDE.template.md', import.meta.url), 'utf8'), /\{\{cli\}\}\/profiles <site>/);

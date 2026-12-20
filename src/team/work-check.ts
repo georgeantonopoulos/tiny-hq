@@ -243,6 +243,25 @@ export function loadFindings(path: string): Finding[] {
   }
 }
 
+/** Join only the matching verdict. Failed checks can have no saved finding at all. */
+export function boardCheck(job: Job, findings: Finding[]) {
+  const c = job.check;
+  if (!c || job.status === 'proposed') return undefined;
+  const start = c.state === 'checking' ? c.at : job.checkedAt ?? c.at;
+  const older = job.updatedAt > start || !!job.words?.some((w) => w.at > start);
+  const history = findings.filter((f) => f.job === job.id && f.room === job.room && f.at >= job.createdAt && f.at <= c.at);
+  const result = history.findLast((f) => f.at === c.at && f.verdict === c.state);
+  // A retry or an inconclusive check doesn't clear the last list of gaps.
+  const previous = history.findLast((f) => f.at < c.at && (f.verdict === 'missing' || f.verdict === 'full'));
+  const gaps = c.state === 'missing' ? result : c.state !== 'full' && previous?.verdict === 'missing' ? previous : undefined;
+  const items = Array.isArray(gaps?.items) ? gaps.items.filter((x) => typeof x === 'string') : [];
+  return {
+    ...c, older,
+    ...(items.length ? { items, missing: items.length } : {}),
+    ...(typeof result?.text === 'string' ? { text: result.text } : {}),
+  };
+}
+
 export function saveFinding(path: string, f: Finding): void {
   const kept = [...loadFindings(path), f].slice(-100);
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });

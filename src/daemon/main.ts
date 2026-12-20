@@ -14,13 +14,13 @@ import { dirname, join } from 'node:path';
 import { CLAUDE_BIN, CONFIG_PATH, DATA_DIR, REPO_ROOT, DEFAULT_PORT, DEVICES_PATH, LEADS_PATH, MANAGER_NOTES_DIR, MANAGER_DIR, MODELS_PATH, OFFICE_SKILL, WORKER_BRIEF, REMOTE_AUDIT_PATH, SCENE_PATH, TOKEN_PATH } from '../paths.ts';
 import { loadConfig } from '../config.ts';
 import { BRIEF_PROMPT } from './brief.ts';
-import { describeWhen, expired, isDue, lastSlot, loadSchedule, localDay, nextSlot, saveSchedule, schedulePath, withDailyBrief } from '../team/schedule.ts';
+import { describeWhen, expired, holdWatchState, isDue, isHoldWatch, lastSlot, loadSchedule, localDay, nextSlot, saveSchedule, schedulePath, withDailyBrief } from '../team/schedule.ts';
 import { queuedAfter } from '../terminal/queued.ts';
 import { addAsk, answerLine, isHands, isPassword, roomLine, typedLinesSince, answersAsk, wantsAction, asksPath, jobAnswered, loadAsks, oldestPerFolder, updateAsks, type Answer, type Ask } from '../team/asks.ts';
 import { addDismissed, dismissedPath, loadDismissed, removeDismissed } from '../team/dismissed.ts';
 import { goalsPath, loadGoals, setGoal } from '../team/goals.ts';
 import { isTrusted, trustFolder } from '../terminal/trust.ts';
-import { briefPath, briefTemplate, checkLine, decide, describeJobs, isHeld, jobsPath, loadJobs, nudged, nudgeLine, startJobPrompt, stuckWhy, updateJobs, type Job } from '../team/jobs.ts';
+import { briefPath, briefTemplate, buttonUp, checkLine, decide, describeJobs, isHeld, jobsPath, loadJobs, nudged, nudgeLine, startJobPrompt, stuckWhy, updateJobs, type Job } from '../team/jobs.ts';
 import { briefPart, gitPart, movementPrint } from '../team/job-movement.ts';
 import { loadOrCreateToken } from './token.ts';
 import { idleMs, tidyScreen } from '../team/screen.ts';
@@ -31,7 +31,7 @@ import { ackTold, acksPath, addAck, checkAcks, loadOfficeTyped, noteOfficeTyped,
 import { afterTry as outboxAfterTry, asTyped as outboxLine, enqueue as outboxAdd, loadOutbox, saveOutbox } from '../team/manager-outbox.ts';
 import { routeOf, type Mail } from '../team/manager-mail.ts';
 import { addSaid, loadWords, readFrom, saveWords, scan, wordsPath, type Said } from '../team/owner-words.ts';
-import { afterVerdict as workAfter, behindNote, due as workDue, fileWords, findingsPath as workFindingsPath, idleAuto, readDoneMeans, runWorkCheck, saveFinding as saveWorkFinding, type RoomNow as WorkRoomNow, type Then as WorkThen, type Verdict as WorkVerdict } from '../team/work-check.ts';
+import { afterVerdict as workAfter, behindNote, boardCheck, loadFindings as loadWorkFindings, due as workDue, fileWords, findingsPath as workFindingsPath, idleAuto, readDoneMeans, runWorkCheck, saveFinding as saveWorkFinding, type RoomNow as WorkRoomNow, type Then as WorkThen, type Verdict as WorkVerdict } from '../team/work-check.ts';
 import { blindLine, blindNear, cap as fiveHourCap, loadDrill, loadGuard, MAX_TRIES, mayResume, NO_JOB, NO_RANK, overCap, readEvery, resumeLine, saveGuard, STOP_KEYS, withReading, type GuardState } from '../team/five-hour.ts';
 import { authStatus, due as signinDue, loadState as loadSignin, saveState as saveSignin, step as signinStep } from '../team/signin.ts';
 import { findIdleServers, stopLine, stopTree } from '../team/idle-servers.ts';
@@ -54,7 +54,7 @@ import { checksLogPath, findingsPath, managerLine, KEEP_ON_MANAGER, logCheck, ru
 import { AT_ONCE as FLAIR_AT_ONCE, flairDue, flairEntryAfter, flairMap, loadFlair, projectBrief, saveFlair, withOwnLooks, writeFlair } from '../office/flair.ts';
 import type { Flair } from '../../web/app/flair-kit.ts';
 import { describeScore, jsonl, score } from '../team/scorecard.ts';
-import { copyFlatReports, fileReport, listDesk, shortRoot, openReport, renderMarkdown, reportPage, unreadCount } from '../team/desk.ts';
+import { copyFlatReports, fileReport, listDesk, shortRoot, openReport, renderMarkdown, reportPage, reportPdf, reportSource, unreadCount } from '../team/desk.ts';
 import { webBuild } from './web.ts';
 import { addEntry, loadEntries, eveningPath, expiredAsks, expiredLine, fileEvening, restJobs } from '../team/evening.ts';
 import { approvalsPath, grantPass } from '../team/posts.ts';
@@ -615,7 +615,7 @@ async function writeStatus(): Promise<void> {
     const closed = await closeLeftovers(all);
     const list = all.filter((x) => !closed.has(x.id));
     mkdirSync(MANAGER_NOTES_DIR, { recursive: true, mode: 0o700 });
-    const jobs = `\n\n## Open jobs (the office nudges these rooms until done)\n\n${describeJobs(loadJobs(JOBS), roomName)}\n`;
+    const jobs = `\n\n## Open jobs (Tiny HQ nudges these rooms until done)\n\n${describeJobs(loadJobs(JOBS), roomName, Date.now(), loadAsks(ASKS))}\n`;
     const card = `\n## Tiny HQ, last 24 hours\n\n${[GOALS_MODE_LINE, ...scorecard()].map((l) => `- ${l}`).join('\n')}\n`;
     writeFileSync(join(MANAGER_NOTES_DIR, 'status.md'), (renderStatus(list, ['Manager', ...rooms.map((r) => r.name)]) + jobs + card + renderGithub(loadGhState(GH_STATE))).replace(/[\x00-\x08\x0b-\x1f\x7f]/g, ''));
   } catch (err) {
@@ -701,6 +701,7 @@ const server = createDaemon({
     // One report as its own page; a peek (the open-check) leaves it unread.
     page: (id, peek) => reportPage(DATA_DIR, id, Date.now(), !peek),
     unread: () => unreadCount(DATA_DIR),
+    download: async (id, as) => (as === 'md' ? reportSource(DATA_DIR, id) : reportPdf(DATA_DIR, id)),
   },
   coffee: {
     last: () => loadCoffee(DATA_DIR).last,
@@ -730,10 +731,10 @@ const server = createDaemon({
         tasks: loadSchedule(SCHEDULE).map((t) => ({
           id: t.id,
           title: t.title,
-          when: describeWhen(t.when),
+          when: isHoldWatch(t) ? 'Once, when the hold ends' : describeWhen(t.when),
           enabled: t.enabled,
           ...(t.until ? { until: t.until } : {}),
-          next: expired(t, now) ? null : nextSlot(t.when, now).getTime(),
+          next: expired(t, now) ? null : isHoldWatch(t) ? (loadJobs(JOBS).find((j) => `hold-${j.id}`.slice(0, 41) === t.id)?.holdUntil ?? null) : nextSlot(t.when, now).getTime(),
           lastRun: t.lastRun ?? null,
           createdBy: t.createdBy ?? null,
           prompt: t.prompt,
@@ -1013,7 +1014,16 @@ async function runSchedule(): Promise<void> {
       }
     }
     const now = new Date();
-    const due = loadSchedule(SCHEDULE).filter((t) => !checking.has(t.id) && isDue(t, now) && (tries.get(t.id)?.slot !== lastSlot(t.when, now).getTime() || tries.get(t.id)!.n < 3));
+    // A held job's watch runs once, when the hold ends; a closed job's watch leaves the timetable
+    // (holdWatchState).
+    const allJobs = loadJobs(JOBS);
+    const stale = loadSchedule(SCHEDULE).filter((t) => isHoldWatch(t) && !checking.has(t.id) && holdWatchState(t, allJobs, now.getTime()) === 'drop');
+    if (stale.length) {
+      const gone = new Set(stale.map((t) => t.id));
+      saveSchedule(SCHEDULE, loadSchedule(SCHEDULE).filter((t) => !gone.has(t.id)));
+      console.log(`timetable: took off ${[...gone].join(', ')} (job closed, not held, or already looked)`);
+    }
+    const due = loadSchedule(SCHEDULE).filter((t) => !checking.has(t.id) && (isHoldWatch(t) ? holdWatchState(t, allJobs, now.getTime()) === 'due' : isDue(t, now)) && (tries.get(t.id)?.slot !== lastSlot(t.when, now).getTime() || tries.get(t.id)!.n < 3));
     // Checks go to the checker (several at once is fine: each is a small separate Claude).
     for (const task of due.filter((t) => !KEEP_ON_MANAGER.has(t.id))) {
       checking.add(task.id);
@@ -1507,7 +1517,9 @@ async function managerOutbox(): Promise<void> {
 }
 const JOB_CLI = join(MANAGER_DIR, 'job');
 const roomName = (path: string): string => (floors.latest()?.rooms ?? []).find((r) => r.kind === 'project' && r.project && worksIn(path, r.project.path))?.name ?? path.split('/').pop() ?? path;
-function boardJobs(): { id: string; room: string; folder: string; title: string; done: string; status: string; waitingFor?: string; holdFor?: string; holdUntil?: number; auto?: true; readyProof?: string; items?: { text: string; done?: boolean; proof?: string }[]; check?: { state: string; missing?: number } }[] {
+function boardJobs() {
+  const findings = loadWorkFindings(WORK_FINDINGS);
+  const asks = loadAsks(ASKS);
   return loadJobs(JOBS)
     .filter((j) => j.status !== 'done')
     .map((j) => ({
@@ -1518,11 +1530,12 @@ function boardJobs(): { id: string; room: string; folder: string; title: string;
       done: j.done,
       status: j.status,
       ...(j.waitingFor ? { waitingFor: j.waitingFor } : {}),
+      ...(j.status === 'waiting' ? { buttonUp: buttonUp(j, asks) } : {}),
       ...(isHeld(j, Date.now()) ? { holdFor: j.holdFor, holdUntil: j.holdUntil } : {}),
       ...(j.auto ? { auto: true as const } : {}),
       ...(j.readyProof ? { readyProof: j.readyProof } : {}),
       ...(j.items?.length ? { items: j.items.map((c) => ({ text: c.text, ...(c.done ? { done: true } : {}), ...(c.proof ? { proof: c.proof } : {}) })) } : {}),
-      ...(j.check ? { check: { state: j.check.state, ...(j.check.missing ? { missing: j.check.missing } : {}) } } : {}),
+      check: boardCheck(j, findings),
     }));
 }
 // The office's microphone: the page turns the owner's speech into text with the browser's own
@@ -2098,8 +2111,8 @@ async function runJobs(): Promise<void> {
     const ok =
       d === 'check'
         ? s
-          ? await typeInto(s, checkLine(job, JOB_CLI, briefPath(MANAGER_NOTES_DIR, job.id)), false)
-          : await tellManager(checkLine(job, JOB_CLI, briefPath(MANAGER_NOTES_DIR, job.id)).replace('tell the manager in one line', 'tell the room'))
+          ? await typeInto(s, checkLine(job, JOB_CLI, briefPath(MANAGER_NOTES_DIR, job.id), !buttonUp(job, openAsks)), false)
+          : await tellManager(checkLine(job, JOB_CLI, briefPath(MANAGER_NOTES_DIR, job.id), !buttonUp(job, openAsks)).replace('tell your manager in one line', 'tell the room'))
         : d === 'nudge'
         ? await typeInto(s!, nudgeLine(job, JOB_CLI, briefPath(MANAGER_NOTES_DIR, job.id)), false, () => undefined, false, true)
         : d === 'no-session'

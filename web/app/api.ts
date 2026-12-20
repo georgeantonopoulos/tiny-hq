@@ -351,10 +351,11 @@ export interface BoardJob {
   done: string;
   status: string;
   waitingFor?: string;
+  buttonUp?: boolean; // waiting jobs: false once the owner answered or closed its button
   holdFor?: string; // waiting on an outside event until holdUntil (not on the owner)
   holdUntil?: number;
   auto?: true; // opened by Tiny HQ from the owner's typing in the room
   readyProof?: string; // verification note when marked ready
   items?: { text: string; done?: boolean; proof?: string }[]; // checklist items
-  check?: { state: string; missing?: number }; // Tiny HQ's work check (src/team/work-check.ts)
+  check?: ReturnType<typeof import('../../src/team/work-check.ts').boardCheck>; // Tiny HQ's work check (src/team/work-check.ts)
 }

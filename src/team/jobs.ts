@@ -51,6 +51,9 @@ export interface Job {
   items?: CheckItem[];
   // Proof supplied by the room when marking a task `ready` for verification before `done`.
   readyProof?: string;
+  // The desk report the room filed when it finished (manager/desk add): `job ready` and `job done` are
+  // refused without one, so the owner never has to ask for it.
+  deskReport?: string;
   // What the job and its room looked like at the last nudge (src/team/job-movement.ts), and how
   // many nudges in a row moved nothing. Two in a row and Tiny HQ stops nudging and says so.
   nudgePrint?: string;
@@ -172,6 +175,7 @@ export function validJob(j: unknown): Job | undefined {
     .slice(0, MAX_ITEMS);
   if (items.length) job.items = items;
   if ((status === 'ready' || status === 'done') && clean(str('readyProof'), 500)) job.readyProof = clean(str('readyProof'), 500);
+  if (/^[a-z0-9]{1,40}$/.test(str('deskReport'))) job.deskReport = str('deskReport');
   const words = (Array.isArray(o.words) ? o.words : [])
     .filter((w): w is Said => !!w && typeof w.text === 'string' && !!w.text.trim() && typeof w.at === 'number' && ['room', 'manager', 'button'].includes(w.via))
     .map((w) => ({ text: w.text.slice(0, 4000), at: w.at, via: w.via }))
@@ -188,6 +192,20 @@ export function validJob(j: unknown): Job | undefined {
   if (num('checksToday')) job.checksToday = num('checksToday');
   if (typeof o.checksDay === 'string') job.checksDay = o.checksDay;
   return job;
+}
+
+// A finished job ends with a report on the owner's desk. `given` is the report id the room passed with
+// --desk; it must be on the desk and filed (or updated) after the job was opened, so an old page
+// can't stand in. Returns why it's refused, or undefined when the report counts.
+export const DESK_STEP = (cli: string, id: string) =>
+  `put a short report on the owner's desk first: ${cli.replace(/job$/, 'desk')} add "<headline: what you found or shipped>" <report.md> --from "<your name>" ` +
+  `(what's done, what was dropped and what isn't done, each with why; pictures of the real thing), then pass the id it prints: ${cli} done ${id} --desk <report id>`;
+export function deskMissing(job: Pick<Job, 'id' | 'createdAt'>, reports: readonly { id: string; at: number }[], given: string | undefined, cli: string): string | undefined {
+  if (!given) return `No desk report for ${job.id}: ${DESK_STEP(cli, job.id)}.`;
+  const r = reports.find((x) => x.id === given);
+  if (!r) return `No report ${given} on the owner's desk (desk list shows the ids): ${DESK_STEP(cli, job.id)}.`;
+  if (r.at < job.createdAt) return `Report ${given} was filed before job ${job.id} started, so it isn't its report: ${DESK_STEP(cli, job.id)}.`;
+  return undefined;
 }
 
 // The file keeps every open job and the newest finished ones, up to MAX_JOBS in all. (It used to keep
@@ -326,11 +344,18 @@ export function parseUntil(text: string, now: number): number | undefined {
   let m: RegExpExecArray | null;
   if ((m = /^in\s+(\d+(?:\.\d+)?)\s*(m|min|h|d)$/.exec(t))) at = now + Number(m[1]) * ({ m: 60_000, min: 60_000, h: 3_600_000, d: 86_400_000 }[m[2]!] as number);
   else if ((m = /^(\d{1,2}):(\d{2})$/.exec(t))) {
+    if (Number(m[1]) > 23 || Number(m[2]) > 59) return undefined; // "25:00" is a typo, not 01:00 tomorrow
     const d = new Date(now);
     d.setHours(Number(m[1]), Number(m[2]), 0, 0);
     if (d.getTime() <= now) d.setDate(d.getDate() + 1);
     at = d.getTime();
-  } else if ((m = /^(\d{4})-(\d{2})-(\d{2})[ t](\d{1,2}):(\d{2})$/.exec(t))) at = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4]), Number(m[5])).getTime();
+  } else if ((m = /^(\d{4})-(\d{2})-(\d{2})[ t](\d{1,2}):(\d{2})$/.exec(t))) {
+    const [y, mo, day, h, min] = m.slice(1).map(Number) as [number, number, number, number, number];
+    const d = new Date(y, mo - 1, day, h, min);
+    // A date that doesn't exist (31 November, 24:30) would roll over to another day: refuse it.
+    if (h > 23 || min > 59 || d.getFullYear() !== y || d.getMonth() !== mo - 1 || d.getDate() !== day) return undefined;
+    at = d.getTime();
+  }
   return at !== undefined && Number.isFinite(at) && at > now && at <= now + MAX_HOLD_MS ? at : undefined;
 }
 
@@ -408,7 +433,7 @@ export function nudgeLine(job: Job, cli: string, brief = `~/.tiny-hq/manager/job
       `A choice that changes what the owner gets (data source, design, approach): ${cli.replace(/job$/, 'ask')} "<question>" --why choice --tried "<what you compared>" --choices "<your pick>" "<other>". Small, reversible choices are yours: add them to their evening note (${cli.replace(/job$/, 'evening')} add "<what you decided, and why>"). If it's a public post, a payment, something that can't be undone, a password or 2-factor code you can't get past, or a step only their hands can do (a macOS System Settings switch: --why hands, with the exact steps), run: ${cli} wait ${job.id} "<the one thing the owner must do>" --why <${WHY_LIST}> --tried "<what you already tried>" (for a post add --text "<the exact text>" --target <owner/repo#N or page URL>: their Approve then lets exactly that go up there, once). ` +
       itemsLine(job, cli) +
       owedLine(job, cli) +
-      `When it's verified, mark it ready (${cli} ready ${job.id} "<what you checked, how, and on which device>") or run: ${cli} done ${job.id} and report to your manager.`,
+      `When it's verified, put your report on the owner's desk (${cli.replace(/job$/, 'desk')} add "<headline>" <report.md> --from "<your name>": done, dropped and not done, each with why), then mark it ready (${cli} ready ${job.id} "<what you checked, how, and on which device>" --desk <report id>) or run: ${cli} done ${job.id} --desk <report id>, and report to your manager.`,
     5200, // fixed text ~2.3k + title (120) + done (1200) + items (~600) + owed (~800): never cut the rules or the closing "done" step
   );
 }
@@ -429,7 +454,7 @@ export function startJobPrompt(job: Job, brief = `~/.tiny-hq/manager/jobs/${job.
     `The owner started task "${job.title}" (${job.id}) with a 1-click Go on the whiteboard. ` +
       `Job ${job.id}: read ${brief} first. Done when: ${job.done}. ` +
       (checks.length ? `Checklist: ${checks.map((x) => `(${x.n}) ${x.c.text}`).join('; ')}. ` : '') +
-      `When finished and verified on the real device/output, run ${cli} ready ${job.id} "<what you checked, how, and on which device>" and report to your manager.`,
+      `When finished and verified on the real device/output, put your report on the owner's desk (${cli.replace(/job$/, 'desk')} add "<headline>" <report.md> --from "<your name>"), run ${cli} ready ${job.id} "<what you checked, how, and on which device>" --desk <report id> and report to your manager.`,
     2400,
   );
 }
@@ -445,9 +470,11 @@ export function owedLine(job: Job, cli: string): string {
 }
 
 // The line for a job waiting on the owner: check whether they have done it.
-export function checkLine(job: Job, cli: string, brief = `~/.tiny-hq/manager/jobs/${job.id}.md`): string {
+export function checkLine(job: Job, cli: string, brief = `~/.tiny-hq/manager/jobs/${job.id}.md`, noButton = false): string {
   return clean(
-    `[Tiny HQ: job "${job.title}" (${job.id}) is waiting on the owner: ${job.waitingFor ?? 'not said'}] Check now whether they have done it: for an email, look in their sent mail for it (if an email connector is set up) (and any reply); for a website step, look at the page. ` +
+    `[Tiny HQ: job "${job.title}" (${job.id}) is waiting on the owner: ${job.waitingFor ?? 'not said'}] ` +
+      (noButton ? `Note: ${NO_BUTTON}. If it still needs them, put up a new one (${cli} wait); if not, run ${cli} go ${job.id}. ` : '') +
+      `Check now whether they have done it: for an email, look in their sent mail for it (if an email connector is set up) (and any reply); for a website step, look at the page. ` +
       `If they have: run ${cli} go ${job.id}, add a line to the brief's Progress (${cli} note ${job.id} "<what you found>"), and carry on with the next step (brief: ${brief}). ` +
       `If they haven't: change nothing, tell no one, and reply with exactly (quiet) and nothing else.`,
     2000,
@@ -491,7 +518,15 @@ export function noSessionManagerLine(job: Job, room: string, brief = `~/.tiny-hq
 
 const when = (ms: number) => new Date(ms).toLocaleString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
 
-export function describeJobs(jobs: Job[], roomName: (path: string) => string, now = Date.now()): string {
+// A job waiting on the owner has a button only while an open ask carries it (its own Approve, or the room's
+// question riding it). Once the owner answers or closes it with ×, nothing may say a button waits for him
+// (never promise a button that isn't there).
+export function buttonUp(job: Pick<Job, 'id'>, asks: readonly { job?: string; forJob?: string }[]): boolean {
+  return asks.some((a) => a.job === job.id || a.forJob === job.id);
+}
+export const NO_BUTTON = "no button is up for it (answered or closed with ×): don't tell the owner one is waiting";
+
+export function describeJobs(jobs: Job[], roomName: (path: string) => string, now = Date.now(), asks?: readonly { job?: string; forJob?: string }[]): string {
   const open = jobs.filter((j) => j.status !== 'done');
   if (!open.length) return 'No open jobs.';
   return open
@@ -503,7 +538,7 @@ export function describeJobs(jobs: Job[], roomName: (path: string) => string, no
           : j.status === 'ready'
             ? `READY FOR CHECK${j.readyProof ? `: ${j.readyProof}` : ''}`
             : j.status === 'waiting'
-              ? `WAITING ON OWNER: ${j.waitingFor ?? 'not said'}`
+              ? `WAITING ON OWNER: ${j.waitingFor ?? 'not said'}${asks && !buttonUp(j, asks) ? ` · BUT ${NO_BUTTON}` : ''}`
               : isHeld(j, now)
                 ? `HOLDING until ${when(j.holdUntil!)}: waiting for ${j.holdFor}; not nudged, resumes by itself`
                 : `active${j.nudgesToday && j.nudgeDay === localDay(new Date()) ? `, nudged ${j.nudgesToday}× today` : ''}`;

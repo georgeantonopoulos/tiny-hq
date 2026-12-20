@@ -58,7 +58,10 @@ export const compactPath = (dataDir: string): string => join(dataDir, 'compact.j
 export function loadCompacts(path: string): Record<string, number> {
   if (!existsSync(path)) return {};
   try {
-    return JSON.parse(readFileSync(path, 'utf8')) as Record<string, number>;
+    // Only a map of times: `null` or a list here would throw in the tick that reads it.
+    const all: unknown = JSON.parse(readFileSync(path, 'utf8'));
+    if (!all || typeof all !== 'object' || Array.isArray(all)) return {};
+    return Object.fromEntries(Object.entries(all).filter((e): e is [string, number] => typeof e[1] === 'number' && Number.isFinite(e[1])));
   } catch {
     return {};
   }

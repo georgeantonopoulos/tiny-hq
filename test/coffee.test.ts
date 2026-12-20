@@ -133,6 +133,10 @@ test('no credentials, and at most three new tips per room a day', () => {
   assert.equal(r.state.tips.filter((t) => t.from === 'Lamp').length, POSTS_PER_DAY);
   assert.equal(r.state.tips.filter((t) => t.from === 'Lumen').length, 1);
   assert.equal(applyPosts(r.state, [add('/d/lamp', 'tip', 'A day later, another one.', 2 * 86_400_000)], room, 2 * 86_400_000).state.tips.length, 5, 'a new day, a new allowance');
+  // The allowance is for new tips: a room that has used it can still confirm another room's tip by posting the same words.
+  const same = applyPosts(r.state, [add('/d/lamp', 'tip', 'Lumen found a useful thing too.')], room, 1);
+  assert.equal(same.state.tips.find((t) => t.from.startsWith('Lumen'))!.seen, 2, 'confirmed, not dropped');
+  assert.equal(same.said.length, 1);
 });
 
 test('the owner removes a tip with its x, and it never comes back', () => {

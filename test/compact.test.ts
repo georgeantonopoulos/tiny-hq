@@ -22,3 +22,17 @@ test('only a long, quiet session not asked within the hour is summarised', () =>
   assert.equal(shouldCompact({ tokens: 456_000, quietFor: QUIET_MS, askedAt: now - AGAIN_MS + 1, now }), false);
   assert.equal(shouldCompact({ tokens: 456_000, quietFor: QUIET_MS, askedAt: now - AGAIN_MS, now }), true);
 });
+
+test('a compact.json that is not a map of times reads as empty, so the tick never trips on it', async () => {
+  const { mkdtempSync, writeFileSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { loadCompacts } = await import('../src/team/compact.ts');
+  const file = join(mkdtempSync(join(tmpdir(), 'compact-')), 'compact.json');
+  for (const bad of ['null', '[1,2]', '"x"', '7']) {
+    writeFileSync(file, bad);
+    assert.deepEqual(loadCompacts(file), {}, bad);
+  }
+  writeFileSync(file, JSON.stringify({ a: 5, b: 'soon', c: null }));
+  assert.deepEqual(loadCompacts(file), { a: 5 }, 'only real times are kept');
+});

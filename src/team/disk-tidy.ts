@@ -34,9 +34,12 @@ export const IDLE_DAYS = 2; // untouched for this long before it counts as idle
 // CRITICAL_IDLE_HOURS may go too. A busy session in the project still holds it.
 export const CRITICAL_GB = 10;
 export const CRITICAL_IDLE_HOURS = 6;
-export const TELL_EVERY_MS = 6 * 60 * 60_000; // tell the owner and your manager at most this often while still short
-// ...unless free space fell this much more since the last telling: exports and builds can eat tens
-// of GB in an hour.
+// Tell the owner and your manager at most once a day while still short: most warnings
+// were nothing Tiny HQ could clear, so repeating them all day is noise...
+export const TELL_EVERY_MS = 24 * 60 * 60_000;
+// ...unless free space is under URGENT_GB: crossing it, or each further TELL_DROP_GB fall under it,
+// is told at once. Exports and builds can eat tens of GB in an hour.
+export const URGENT_GB = 50;
 export const TELL_DROP_GB = 10;
 // Free space hovering at LOW_GB crosses it back and forth, and every dip would be told as news. A
 // drop counts as news again only once space has been back over RESET_GB.
@@ -45,9 +48,11 @@ export const RESET_GB = LOW_GB + 10;
 export function backOver(free: number): boolean {
   return free >= RESET_GB * GB;
 }
-/** Whether to tell again while still short: every TELL_EVERY_MS, or at once after a further TELL_DROP_GB fall. */
+/** Whether to tell again while still short: once a day, or at once under URGENT_GB (on crossing it, then after each further TELL_DROP_GB fall). */
 export function dueToTell(now: number, free: number, lastTold: number, lastToldFree: number): boolean {
-  return now - lastTold >= TELL_EVERY_MS || free <= lastToldFree - TELL_DROP_GB * GB;
+  if (now - lastTold >= TELL_EVERY_MS) return true;
+  if (free >= URGENT_GB * GB) return false;
+  return lastToldFree >= URGENT_GB * GB || free <= lastToldFree - TELL_DROP_GB * GB;
 }
 export const EVERY_MS = 60 * 60_000; // look at most once an hour while space is low
 
@@ -332,7 +337,7 @@ export async function tidyDiskIfLow(dataDir: string, projects: string[], now = D
     }
     return undefined;
   }
-  if (lastTold && before <= lastToldFree - TELL_DROP_GB * GB) lastLook = 0; // falling fast: look now, not in an hour
+  if (lastTold && before < URGENT_GB * GB && before <= lastToldFree - TELL_DROP_GB * GB) lastLook = 0; // falling fast: look now, not in an hour
   if (now - lastLook < EVERY_MS) return undefined;
   if (running) return undefined; // the last run is still measuring or clearing
   lastLook = now;

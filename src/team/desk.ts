@@ -15,8 +15,9 @@
 // leaves the originals where they were, so nothing is lost and old ids keep opening.
 
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
-import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { execFileSync } from 'node:child_process';
+import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { execFile, execFileSync } from 'node:child_process';
+import { pathToFileURL } from 'node:url';
 import { tmpdir } from 'node:os';
 import { basename, dirname, extname, isAbsolute, join, resolve, sep } from 'node:path';
 
@@ -82,7 +83,7 @@ const ymd = (t: number) => new Date(t).toISOString().slice(0, 10);
 
 // ---- The index: who filed what, and what the owner has read ----
 
-function loadIndex(dataDir: string): Report[] {
+export function loadIndex(dataDir: string): Report[] {
   try {
     const raw = JSON.parse(readFileSync(join(deskDir(dataDir), 'index.json'), 'utf8')) as Report[];
     return (Array.isArray(raw) ? raw : []).filter((r) => r && ID.test(r.id) && typeof r.title === 'string');
@@ -100,8 +101,11 @@ function saveIndex(dataDir: string, list: Report[]): void {
 }
 
 // Every folder and Markdown file under the desk folder, '/'-separated. Symlinks and hidden names
-// are skipped, so nothing outside the folder can be pulled in.
-function scan(root: string, depth = 4): { files: string[]; folders: string[] } {
+// are skipped, so nothing outside the folder can be pulled in. The page shows reports at most
+// DEPTH folders down; the unread count and filing use the same limit, so nothing is counted unseen.
+const DEPTH = 4;
+const shown = (path: string) => path.split('/').length - 1 <= DEPTH;
+function scan(root: string, depth = DEPTH): { files: string[]; folders: string[] } {
   const files: string[] = [];
   const folders: string[] = [];
   const walk = (dir: string, rel: string, d: number) => {
@@ -190,11 +194,15 @@ export const listReports = (dataDir: string): DeskEntry[] => listDesk(dataDir).r
 
 // Where a new report's file goes: <folder>/<title> (<date>).md (or .html), never over another file.
 function placeFor(root: string, folder: string, title: string, at: number, id: string, ext = 'md'): string {
+  // A folder given as a disk path (/Volumes/…/Notes, ~/…) means its last name, not that path
+  // rebuilt inside the desk (otherwise a report filed several folders down is never shown and stays unread).
+  const asked = /^[/~]/.test(folder.trim()) ? (folder.trim().split('/').filter(Boolean).pop() ?? '') : folder;
   const f =
-    folder
+    asked
       .split('/')
       .map((p) => safeName(p, 60))
       .filter(Boolean)
+      .slice(0, DEPTH)
       .join('/') || 'Research and answers';
   const name = safeName(title, 100) || 'Report';
   const path = `${f}/${name} (${ymd(at)}).${ext}`;
@@ -499,7 +507,7 @@ footer{max-width:760px;margin:72px auto 0;padding-top:18px;border-top:1px solid 
 // walking the whole synced folder. A file the owner put there themselves is never unread.
 export function unreadCount(dataDir: string): number {
   const root = deskRoot(dataDir);
-  return loadIndex(dataDir).filter((r) => !r.read && (r.path ? existsSync(join(root, r.path)) : flatFile(dataDir, r.id))).length;
+  return loadIndex(dataDir).filter((r) => !r.read && (r.path ? shown(r.path) && existsSync(join(root, r.path)) : flatFile(dataDir, r.id))).length;
 }
 
 // ---- Pictures in a Markdown report (reports fun to read, not admin docs) ----
@@ -678,4 +686,63 @@ export function renderMarkdown(md: string): string {
     out.push(`<p>${inline(para.join(' '))}</p>`);
   }
   return out.join('\n');
+}
+
+// ---- Download a report as a file, on whatever device you are on ----
+// `md` gives the report's own source: its Markdown, pictures carried inside it, or a room's own
+// .html page as it is. `pdf` is the page as you see it, printed by the Mac's Chrome with no network,
+// kept by content so a second download is instant. Either goes to whatever device asked.
+export type Download = { body: Buffer; type: string; name: string };
+
+export const downloadName = (title: string, ext: string) =>
+  `${title.replace(/[\\/:*?"<>|\x00-\x1f\x7f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 120) || 'report'}.${ext}`;
+
+export function reportSource(dataDir: string, id: string): Download | undefined {
+  const r = openReport(dataDir, id, Date.now(), false);
+  const file = r && fileOf(dataDir, r);
+  if (!r || !file) return undefined;
+  const html = isHtml(file);
+  return { body: readFileSync(file), type: html ? 'text/html; charset=utf-8' : 'text/markdown; charset=utf-8', name: downloadName(r.title, html ? 'html' : 'md') };
+}
+
+export const CHROME = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+
+// HTML in, PDF out, through headless Chrome cut off from the network. Undefined on any failure.
+export function chromePdf(html: string, chrome = CHROME, timeoutMs = 60_000): Promise<Buffer | undefined> {
+  return new Promise((done) => {
+    if (!existsSync(chrome)) return done(undefined);
+    const work = mkdtempSync(join(tmpdir(), 'desk-pdf-'));
+    const page = join(work, 'page.html');
+    const out = join(work, 'page.pdf');
+    writeFileSync(page, html);
+    const args = ['--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check', '--disable-extensions', `--user-data-dir=${join(work, 'profile')}`, '--host-resolver-rules=MAP * ~NOTFOUND', '--proxy-server=127.0.0.1:9', '--virtual-time-budget=4000', '--no-pdf-header-footer', `--print-to-pdf=${out}`, pathToFileURL(page).href];
+    execFile(chrome, args, { timeout: timeoutMs }, () => {
+      let pdf: Buffer | undefined;
+      try {
+        pdf = readFileSync(out);
+        if (pdf.subarray(0, 5).toString() !== '%PDF-') pdf = undefined;
+      } catch {
+        pdf = undefined;
+      }
+      rmSync(work, { recursive: true, force: true });
+      done(pdf);
+    });
+  });
+}
+
+export async function reportPdf(dataDir: string, id: string, render: (html: string) => Promise<Buffer | undefined> = (h) => chromePdf(h)): Promise<Download | undefined> {
+  const r = openReport(dataDir, id, Date.now(), false);
+  const file = r && fileOf(dataDir, r);
+  if (!r || !file) return undefined;
+  const html = isHtml(file) ? readFileSync(file, 'utf8') : pageFor(r, renderMarkdown(readFileSync(file, 'utf8')));
+  const cache = join(deskDir(dataDir), '.pdf');
+  const kept = join(cache, `${createHash('sha256').update(html).digest('hex').slice(0, 32)}.pdf`);
+  let body: Buffer | undefined = existsSync(kept) ? readFileSync(kept) : undefined;
+  if (!body) {
+    body = await render(html);
+    if (!body) return undefined;
+    mkdirSync(cache, { recursive: true });
+    writeFileSync(kept, body);
+  }
+  return { body, type: 'application/pdf', name: downloadName(r.title, 'pdf') };
 }

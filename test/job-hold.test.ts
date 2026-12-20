@@ -35,6 +35,11 @@ test('hold times: clock time, full date, "in 3h"; the past and the far future ar
   assert.equal(parseUntil('2026-11-06 03:00', now), undefined);
   assert.equal(parseUntil('in 30d', now), undefined);
   assert.equal(parseUntil('tomorrow-ish', now), undefined);
+  // A time that doesn't exist is refused, not rolled over to some other hour or day.
+  assert.equal(parseUntil('25:00', now), undefined);
+  assert.equal(parseUntil('12:75', now), undefined);
+  assert.equal(parseUntil('2026-11-31 03:00', now), undefined);
+  assert.equal(parseUntil('2026-11-08 24:30', now), undefined);
 });
 
 test('job hold from the command line: held, no owner ask, and go ends the hold', () => {

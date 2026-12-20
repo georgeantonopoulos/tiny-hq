@@ -175,3 +175,27 @@ test('a report shows its pictures: inlined at filing, drawn as captioned figures
   assert.match(stats, /7×/);
   assert.equal(accentFor('Research and answers'), accentFor('Research and answers'));
 });
+
+// A room filed with --folder "/Volumes/Macintosh HD/…/Notes": the report went 8 folders down, past what
+// the page shows, so it was counted unread and could never be opened.
+test('a folder given as a disk path files under its last name, and the count matches what the page shows', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'desk-'));
+  const drive = mkdtempSync(join(tmpdir(), 'drive-'));
+  mkdirSync(join(dir, 'desk'), { recursive: true });
+  writeFileSync(join(dir, 'desk', 'where.json'), JSON.stringify({ root: join(drive, 'Office Desk') }));
+  mkdirSync(join(drive, 'Office Desk'));
+  fileReport(dir, 'Cost list', 'x', 'your manager', 1, 'cccccccc', '/Volumes/Macintosh HD/Users/x/Documents/Old/Servers/Notes');
+  assert.ok(existsSync(join(drive, 'Office Desk', 'Notes', 'Cost list (1970-01-01).md')));
+  fileReport(dir, 'Deep', 'x', 'your manager', 2, 'dddddddd', 'a/b/c/d/e/f');
+  assert.ok(existsSync(join(drive, 'Office Desk', 'a/b/c/d', 'Deep (1970-01-01).md')), 'cut to the depth the page shows');
+  assert.equal(unreadCount(dir), listReports(dir).filter((r) => !r.read).length);
+  // An old report already past that depth isn't counted: it can't be seen.
+  const deep = join(drive, 'Office Desk', 'v/w/x/y/z');
+  mkdirSync(deep, { recursive: true });
+  writeFileSync(join(deep, 'Old.md'), 'x');
+  const idx = JSON.parse(readFileSync(join(dir, 'desk', 'index.json'), 'utf8'));
+  idx.push({ id: 'eeeeeeee', title: 'Old', from: 'your manager', at: 3, path: 'v/w/x/y/z/Old.md' });
+  writeFileSync(join(dir, 'desk', 'index.json'), JSON.stringify(idx));
+  assert.equal(unreadCount(dir), 2);
+  assert.equal(listReports(dir).filter((r) => !r.read).length, 2);
+});

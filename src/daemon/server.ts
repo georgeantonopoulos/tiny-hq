@@ -47,7 +47,7 @@ export interface DaemonDeps {
   // The manager's timetable: the scheduled tasks, and the owner switching one on or off.
   schedule?: { list: () => unknown; setEnabled: (id: string, enabled: boolean) => boolean };
   // Your manager's notebook and each room's goals & tasks, for the whiteboard.
-  board?: () => Promise<{ notebook: string; updatedAt: number; jobs?: { id: string; room: string; folder?: string; title: string; done: string; status: string; waitingFor?: string; holdFor?: string; holdUntil?: number; auto?: true; readyProof?: string; items?: { text: string; done?: boolean; proof?: string }[]; check?: { state: string; missing?: number } }[]; dismissed?: { room: string; text: string; job?: string; at: number }[]; goals?: Record<string, string>; shares?: Record<string, number>; office?: string[] }>;
+  board?: () => Promise<{ notebook: string; updatedAt: number; jobs?: { id: string; room: string; folder?: string; title: string; done: string; status: string; waitingFor?: string; holdFor?: string; holdUntil?: number; auto?: true; readyProof?: string; items?: { text: string; done?: boolean; proof?: string }[]; check?: ReturnType<typeof import('../team/work-check.ts').boardCheck> }[]; dismissed?: { room: string; text: string; job?: string; at: number }[]; goals?: Record<string, string>; shares?: Record<string, number>; office?: string[] }>;
   // The owner set (or cleared, with '') a room's goal on the whiteboard; `folder` is the room's project folder.
   boardGoal?: (folder: string, goal: string) => Promise<void>;
   // The owner clicked 1-click Go on a proposed task: starts it directly in the room (no automatic goal steps).
@@ -72,7 +72,7 @@ export interface DaemonDeps {
   launchLink?: (name: string) => Promise<{ ok: boolean; started: boolean; error?: string }>;
   // The owner's desk: reports they asked for (src/team/desk.ts). `open` marks one read.
   // `page` is one report as a whole page for its own tab (src/team/desk.ts reportPage).
-  desk?: { list: () => { reports: { id: string }[] }; page: (id: string, peek?: boolean) => { html: string; sandboxed: boolean } | undefined; open: (id: string) => unknown | undefined; unread: () => number };
+  desk?: { list: () => { reports: { id: string }[] }; page: (id: string, peek?: boolean) => { html: string; sandboxed: boolean } | undefined; open: (id: string) => unknown | undefined; unread: () => number; download?: (id: string, as: 'md' | 'pdf') => Promise<{ body: Buffer; type: string; name: string } | undefined> };
   build?: () => string; // changes when the office page's own files change: an open page reloads itself
   // The coffee room (src/team/coffee.ts): the last break (who said what) and the board.
   coffee?: { last: () => unknown; board: () => unknown; remove: (id: string) => boolean };
@@ -239,6 +239,24 @@ export function createDaemon(deps: DaemonDeps): Server {
     // link signed with it, good for 12 hours. Over Tailscale it still needs the owner's own login,
     // checked above. The page loads
     // nothing from anywhere; a room's own .html page runs sandboxed, cut off from the office.
+    // The same signed link with .md or .pdf downloads the report as a file to whatever device asked
+    // .md is the report's own source (a room's .html page as it is).
+    const deskFile = /^\/desk\/([a-z0-9]{8,16})\.(md|pdf)$/.exec(url.pathname);
+    if (deskFile && req.method === 'GET' && deps.desk?.download) {
+      const id = deskFile[1]!;
+      const as = deskFile[2] as 'md' | 'pdf';
+      const file = linkValid(deps.token, id, url.searchParams.get('e'), url.searchParams.get('k')) ? await deps.desk.download(id, as) : undefined;
+      if (!file) {
+        res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' });
+        res.end(as === 'pdf' ? "Couldn't make the PDF. Open the report again from the desk and try once more." : 'This link has run out or the report has moved. Open it again from the desk.');
+        return;
+      }
+      const ascii = file.name.replace(/[^\x20-\x7e]/g, '_').replace(/["\\]/g, '_');
+      res.writeHead(200, { 'content-type': file.type, 'content-disposition': `attachment; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(file.name)}`, 'content-length': file.body.length, 'x-content-type-options': 'nosniff', 'content-security-policy': "sandbox; default-src 'none'; frame-ancestors 'self'", 'referrer-policy': 'no-referrer', 'cache-control': 'no-store' });
+      res.end(file.body);
+      return;
+    }
+
     const deskPage = /^\/desk\/([a-z0-9]{8,16})$/.exec(url.pathname);
     if (deskPage && req.method === 'GET' && deps.desk) {
       const id = deskPage[1]!;

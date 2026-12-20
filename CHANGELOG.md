@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.4.0: finished work comes with a report, and calmer warnings
+
+**New**
+
+- **A finished job ends with a report on your desk.** `job ready` and `job done` now need `--desk <report id>`, and refuse a report filed before the job began. Rooms are told this in their nudges and in the guide for rooms.
+- **Download any report** from the desk as Markdown or PDF, on whatever device you are on.
+- **Reports talk to you:** plain words, calm, short, with a glossary and charts where numbers are worth comparing.
+- **A proposed task shows on its room's card** with its own Go and Not now buttons.
+- **The whiteboard keeps the room's hand-in apart from the check result.** A job a room marks ready reads "Handed in", with the check's verdict beside it: passed, missing (with the findings), needs review, inconclusive, or "Recheck needed" when the job changed after the check began.
+- **A faded "!" stays on a message you have read**, so you can open it again from the floor.
+
+**Changed**
+
+- **The disk warning comes once a day**, and at once only when free space is under 50 GB (then again after each further 10 GB fall).
+- **A held job's watch looks once, when the hold ends**, instead of every two hours, and goes away when the job closes however it was closed.
+- **A job marked ready or done is checked once per marking**, not repeatedly.
+- **A job waiting on you says so when no button is up for it** (answered or closed), and the room is told not to promise one.
+- **The chat panel keeps its size in step with the window**, and an open office page re-reads the room list once a minute.
+
+**Fixed**
+
+- A hold time that doesn't exist (like 25:00) is refused instead of rolling over to another day; `schedule add` refuses an `--until` or `--minute` it can't read; `usage --hours` refuses a value that isn't a number above 0.
+- A hand-edited line in the profiles file, or a damaged disk-sizes file, no longer crashes the command that reads it.
+- A room at its daily limit in the coffee room can still confirm a tip someone else posted.
+- Double underscores in a message (`__init__.py`) are kept instead of turning text bold.
+- The unread count on the desk no longer counts a report the page can't show.
+- Delivering a promise twice says "Nothing else owed." instead of listing it as still owed.
+
 ## 0.3.0: checked work, goals on your click, and a guard for the 5-hour window
 
 **New**

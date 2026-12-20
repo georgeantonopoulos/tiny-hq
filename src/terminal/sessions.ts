@@ -279,7 +279,10 @@ export async function startSession(projectPath: string, name: string, prompt?: s
 // Claude Code updates itself: each version is its own file under ~/.local/share/claude/versions/,
 // and the `claude` on PATH is a link to the newest. A running session keeps the version it
 // started with, so a long-lived room could run an old version for days.
-const VERSION_FILE = /\/versions\/([^/]+)$/;
+// Two layouts: versions/2.1.348 (a plain file), and since 2.1.349
+// versions/bundles/2.1.351@<hash>/claude.app/Contents/MacOS/claude. The old pattern missed the second,
+// so after 2.1.349 nothing moved sessions onto a new Claude (a manager stayed on the old version while a newer one was installed).
+const VERSION_FILE = /\/versions\/(?:bundles\/)?(\d[^/@]*)(?:@[^/]*\/claude\.app\/Contents\/MacOS\/claude)?$/;
 
 // The version a new session would start on: where the `claude` on PATH points.
 export function installedClaudeVersion(bin = CLAUDE_BIN, path = process.env.PATH ?? ''): string | undefined {
