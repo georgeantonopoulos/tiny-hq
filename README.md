@@ -15,7 +15,7 @@ A little office for your Claude Code projects.
 
 Every busy project gets a room, and each room is that project's own Claude Code session. A manager (also Claude, with a name and style you pick) hands out work, keeps a whiteboard, and makes sure jobs get finished. When a session needs you, a question mark appears over its head: tap it and answer with a button instead of digging through chats.
 
-<p align="center"><a href="../../releases/latest/download/tiny-hq-tour.mp4"><img src="docs/tour-preview.gif" alt="A tour of Tiny HQ: question buttons over the rooms" width="80%"></a><br><a href="../../releases/latest/download/tiny-hq-tour.mp4"><b>Watch the 90-second tour</b></a></p>
+<p align="center"><a href="../../releases/download/v0.3.0/tiny-hq-tour.mp4"><img src="docs/tour-preview.gif" alt="A tour of Tiny HQ: question buttons over the rooms" width="80%"></a><br><a href="../../releases/download/v0.3.0/tiny-hq-tour.mp4"><b>Watch the 90-second tour</b></a></p>
 
 It runs on your Mac, on your own Claude Code plan. There is no server of ours, no account and no API key.
 
