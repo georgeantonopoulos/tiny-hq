@@ -22,6 +22,9 @@ test('a prop keeps a good opens and drops a bad one', () => {
   // Tiny HQ makes such a prop tappable and opens its page sealed off.
   const office = readFileSync(new URL('../web/app/office.ts', import.meta.url), 'utf8');
   assert.match(office, /for \(const pg of art\.pages \?\? \[\]\) this\.pageProp\(/);
+  // What is drawn over the props never takes their taps: the press highlight and the room's light.
+  assert.match(office, /press\.eventMode = ring\.eventMode = 'none'/);
+  assert.match(readFileSync(new URL('../web/app/room-light.ts', import.meta.url), 'utf8'), /#light\.eventMode = this\.#frame\.eventMode = 'none'/);
   const panel = readFileSync(new URL('../web/app/room-page.ts', import.meta.url), 'utf8');
   assert.match(panel, /setAttribute\('sandbox', 'allow-scripts'\)/);
   assert.doesNotMatch(panel, /allow-same-origin/);
@@ -128,4 +131,16 @@ test('two quick opens mount one page, and Close cancels one still loading', asyn
 test('a page with a <header> and no <head> still gets storage before its scripts', () => {
   const out = withStorage('<!doctype html><script>localStorage.x</script><header>Hi</header>');
   assert.ok(out.indexOf('Object.defineProperty(window') < out.indexOf('localStorage.x'));
+});
+
+// Every room with an emblem takes drawFlair's last return: the pages have to come out of it too.
+test('a room with its emblem still hands over the props that open a page', async () => {
+  const stub: any = new Proxy(function () {}, { get: (_, k) => (k === 'width' ? 10 : k === 'then' ? undefined : stub), apply: () => stub, construct: () => stub, set: () => true });
+  (globalThis as any).PIXI = stub;
+  const { drawFlair } = await import('../web/app/flair.ts');
+  const art = (n: number) => ({ palette: { a: '#334455' }, fps: 1, frames: [Array.from({ length: n }, () => 'a'.repeat(n))] });
+  const prop = (name: string, more = {}) => ({ name, ...art(12), place: 'floor', ...more });
+  const flair = { emblem: art(12), furniture: {}, character: {}, wall: '#fff', floor: '#fff', floorPattern: 'plain', props: [prop('pup', { opens: 'pup.html' }), prop('pot'), prop('basil')] } as unknown as Flair;
+  const drawn = drawFlair(flair, { w: 320, h: 256, wallH: 58, seed: 1, night: false, avoid: [] });
+  assert.deepEqual(drawn?.pages?.map((p) => p.name), ['pup']);
 });

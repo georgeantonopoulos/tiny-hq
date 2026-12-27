@@ -533,6 +533,8 @@ export class Office {
     const press = new PIXI.Graphics().roundRect(4, 4, w - 8, h - 8, radius).fill({ color: 0xf2b544, alpha: 0.18 });
     const ring = new PIXI.Graphics().roundRect(2, 2, w - 4, h - 4, radius).stroke({ color: 0xf2b544, width: 5, alpha: 0.95 });
     press.visible = ring.visible = false;
+    // Drawn over the room's props: they must not take the tap that started on one.
+    press.eventMode = ring.eventMode = 'none';
     c.addChild(press, ring);
     this.marks.set(room.id, { ring, press });
     c.on('pointerover', (e) => {

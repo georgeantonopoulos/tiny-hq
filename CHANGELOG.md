@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.1
+
+**Fixed**
+
+- Room pages didn't open in 0.5.0: tapping a prop with a page opened the room's card instead. It opens the page now.
+
 ## 0.5.0: see who needs you at a glance, and one report per project
 
 **New**
