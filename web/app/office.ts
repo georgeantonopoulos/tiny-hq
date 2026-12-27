@@ -18,6 +18,8 @@ import { drawFloorBase, pingPongTable } from './hallway.ts';
 import { drawFloorPattern, drawFlair, drawWallPattern, muralRect, type FlairArt } from './flair.ts';
 import { hasTheme, lum, PROP_SIZE, type Character, type Flair } from './flair-kit.ts';
 import { COCOA_LINES, petFrame, STAY_MS, STROLL_MS, tiredOne, VISIT_LINES, visitTo } from './pet.ts';
+import { nextRoom, roomState, STATE_WORDS, type Dir, type RoomState } from './glance.ts';
+import { RoomLight } from './room-light.ts';
 import { drawThemedDesk, drawThemedLive, drawThemedSeat } from './themed-furniture.ts';
 
 type Graphics = import('pixi.js').Graphics;
@@ -203,7 +205,19 @@ export class Office {
   private lastScene?: Scene;
   private restUntil = new Map<Scene, number>();
   // The camera: glides to whoever's busy or talking, then back to the whole floor.
-  private cam: { x: number; y: number; s: number; until: number } | null = null;
+  // `asked`: the owner asked to go there, so nobody else's news pulls it away.
+  private cam: { x: number; y: number; s: number; until: number; since: number; asked?: boolean } | null = null;
+  private lights = new Map<string, RoomLight>(); // room id -> its lights and name
+  private sessions?: Record<string, 'busy' | 'idle'>; // as last checked; unknown until the first check
+  private marks = new Map<string, { ring: Graphics; press: Graphics }>(); // room id -> its hover ring and press tint
+  private pointed?: { id: string; by: 'mouse' | 'key' }; // the room the pointer or the keyboard is on
+  private pressed?: string;
+  private tag?: HTMLElement; // that room's name and how it's doing
+  private keys = new Map<string, HTMLButtonElement>(); // room id -> its keyboard button
+  private keyLayer?: HTMLElement;
+  private seen = { x: NaN, y: NaN, s: NaN }; // the view the names and keyboard buttons were last placed for
+  private clock?: { g: Graphics; x: number; y: number; at: string };
+  private readonly lessMotion = matchMedia('(prefers-reduced-motion: reduce)');
   private lastTouch = 0; // the owner panned or zoomed: the camera leaves them alone for a while
   private t = 0;
   // The room whose chat tab is open: a ring in the tab's colour and a "Chat open" tag.
@@ -225,6 +239,21 @@ export class Office {
       if (room.kind === 'manager') handlers.onManager();
       else handlers.onRoom(room);
     });
+    this.bubbles.onChange = () => {
+      this.showStates();
+      this.onWaiting?.();
+    };
+    this.tag = document.createElement('div');
+    this.tag.className = 'room-tag';
+    this.tag.hidden = true;
+    this.keyLayer = document.createElement('div');
+    this.keyLayer.className = 'room-keys';
+    this.keyLayer.setAttribute('role', 'group');
+    this.keyLayer.setAttribute('aria-label', 'Rooms (arrow keys move between them)');
+    this.keyLayer.addEventListener('keydown', (e) => this.arrow(e));
+    this.app.canvas.after(this.keyLayer, this.tag);
+    // Someone who asked their computer for less motion gets the still office, whatever the switch says.
+    this.lessMotion.addEventListener('change', () => this.setAnimated(this.switchedOn));
     this.app.ticker.add((tk) => this.animate(tk.deltaMS));
     document.addEventListener('visibilitychange', () => (document.hidden ? this.app.ticker.stop() : this.app.ticker.start()));
     // A still office: no idle motion, and the floor redraws once a second unless someone
@@ -241,7 +270,10 @@ export class Office {
   // The animation switch (topbar): off keeps Tiny HQ still; on brings back blinking, bobbing,
   // emblems, the sign, the little scenes around the building and the full frame rate.
   animated = false;
-  setAnimated(on: boolean): void {
+  private switchedOn = false;
+  setAnimated(switchedOn: boolean): void {
+    this.switchedOn = switchedOn;
+    const on = switchedOn && !this.lessMotion.matches;
     this.animated = on;
     document.body.classList.toggle('animated', on);
     this.wake();
@@ -299,6 +331,11 @@ export class Office {
     this.screens.clear();
     this.sparks = [];
     this.flairArt = [];
+    this.lights.clear();
+    this.marks.clear();
+    this.clock = undefined;
+    this.pressed = undefined;
+    this.seen.s = NaN;
 
     // Hallways and common areas: stone pavers and carpet runners along the walking routes, with
     // furnished nooks filling the space the rooms leave empty (honours saved decor).
@@ -342,11 +379,14 @@ export class Office {
     this.tabMark = undefined;
     this.drawTabMark();
     this.fit();
+    this.drawKeys(floor);
     // Everyone was drawn afresh: markers and bubbles follow the new figures.
     this.bubbles?.rebind((id) => {
       const p = this.people.get(id);
       return p ? this.speaker(id, p) : undefined;
     });
+    this.lit = '';
+    this.showStates();
   }
 
   // Soft light: a few stacked circles, brightest in the middle.
@@ -403,8 +443,6 @@ export class Office {
     g.rect(w - 5, 0, 5, h).fill(this.edgeColour);
     g.rect(0, h - 5, w, 5).fill(this.edgeColour);
     g.rect(w / 2 - TILE / 2, h - 5, TILE, 5).fill(fill);
-    // Night: a dim wash over quiet rooms; busy rooms keep their lights on.
-    if (th.night && room.kind === 'project' && Date.now() - (room.project?.lastActive ?? 0) > 3600_000) g.rect(5, 0, w - 10, h - 5).fill({ color: 0x05060f, alpha: 0.25 });
 
     // Furniture: rugs and wall things go on the floor layer (under the people,
     // who stand at index 1), desks and plants in front of them.
@@ -453,13 +491,15 @@ export class Office {
       style: { fontFamily: 'ui-rounded, system-ui, sans-serif', fontSize: 13, fontWeight: '800', fill: darkWall ? 0xf4efe6 : th.text },
     });
     label.position.set(11, 7);
-    c.addChild(label);
+    const small: Container[] = [];
+    let beside: Container | undefined;
     // Source badges as coloured lights just after the name: Claude, Codex, git.
     if (room.project) {
       const colours: Record<string, number> = { claude: 0xe08a5b, codex: 0x7fb8a4, git: 0xf2b544 };
       const lights = new PIXI.Graphics();
       room.project.sources.forEach((src, i) => lights.circle(label.x + label.width + 9 + i * 10, 15, 3.5).fill(colours[src] ?? 0xffffff));
-      c.addChild(lights);
+      small.push(lights);
+      beside = lights;
     }
     const sub =
       room.kind === 'project' && room.project
@@ -477,26 +517,272 @@ export class Office {
             : 'The manager · the whole office';
     const subText = new PIXI.Text({ text: sub, style: { fontFamily: 'ui-rounded, system-ui, sans-serif', fontSize: 10, fill: darkWall ? 0xc9c3d4 : th.muted } });
     subText.position.set(11, 24);
-    c.addChild(subText);
+    small.push(subText);
+    this.lights.set(room.id, new RoomLight({ room: c, w, h, wallH: WALL_H, night: th.night, wall, label, small, beside }));
+    this.interact(c, room, handlers, 3);
+    return c;
+  }
 
-    // Hover and click.
+  // Hover, press and tap, the same for every room; the keyboard's Enter does what a tap does.
+  private interact(c: Container, room: Room, handlers: OfficeHandlers, radius: number): void {
+    const w = room.w * TILE;
+    const h = room.h * TILE;
     c.eventMode = 'static';
-    c.cursor = 'pointer';
+    c.cursor = room.kind === 'staff' ? 'default' : 'pointer';
     c.hitArea = new PIXI.Rectangle(0, 0, w, h);
-    const hover = new PIXI.Graphics().roundRect(1, 1, w - 2, h - 2, 3).stroke({ color: 0xf2b544, width: 3, alpha: 0.95 });
-    hover.visible = false;
-    c.addChild(hover);
-    c.on('pointerover', () => (hover.visible = true));
-    c.on('pointerout', () => (hover.visible = false));
+    const press = new PIXI.Graphics().roundRect(4, 4, w - 8, h - 8, radius).fill({ color: 0xf2b544, alpha: 0.18 });
+    const ring = new PIXI.Graphics().roundRect(2, 2, w - 4, h - 4, radius).stroke({ color: 0xf2b544, width: 5, alpha: 0.95 });
+    press.visible = ring.visible = false;
+    c.addChild(press, ring);
+    this.marks.set(room.id, { ring, press });
+    c.on('pointerover', (e) => {
+      if (e.pointerType === 'mouse') this.point({ id: room.id, by: 'mouse' });
+    });
+    c.on('pointerout', () => {
+      if (this.pressed === room.id) this.press(undefined);
+      if (this.pointed?.by === 'mouse' && this.pointed.id === room.id) this.point(undefined);
+    });
+    c.on('pointerdown', () => this.press(room.id));
+    c.on('pointerup', () => this.press(undefined));
+    c.on('pointerupoutside', () => this.press(undefined));
     c.on('pointertap', (e) => {
       e.stopPropagation();
       if (this.gestured) return; // that was a pan or pinch, not a tap
-      if (room.kind === 'manager') handlers.onManager();
-      else if (room.kind === 'desk') handlers.onDesk?.();
-      else if (room.kind === 'lounge') handlers.onCoffee?.();
-      else if (room.kind !== 'staff') handlers.onRoom(room);
+      this.enter(room, handlers);
     });
-    return c;
+  }
+
+  private enter(room: Room, handlers: OfficeHandlers): void {
+    if (room.kind === 'manager') handlers.onManager();
+    else if (room.kind === 'desk') handlers.onDesk?.();
+    else if (room.kind === 'lounge') handlers.onCoffee?.();
+    else if (room.kind !== 'staff') handlers.onRoom(room);
+  }
+
+  // The pointer or the keyboard is on a room: it lights up and says how it's doing, and whoever
+  // is in looks up (a hop if they're awake and free).
+  private point(at: { id: string; by: 'mouse' | 'key' } | undefined): void {
+    const was = this.pointed;
+    if (was?.id === at?.id && was?.by === at?.by) return;
+    this.pointed = at;
+    this.showMarks();
+    this.showTag();
+    if (!at || was?.id === at.id) return;
+    for (const id of this.peopleIn(at.id)) {
+      const p = this.people.get(id);
+      if (!p || p.moving) continue;
+      if (p.asleep) p.rouse(1400);
+      else if (!this.lessMotion.matches && !p.typing) p.trick('hop');
+    }
+  }
+
+  private press(id: string | undefined): void {
+    this.pressed = id;
+    this.showMarks();
+  }
+
+  private showMarks(): void {
+    for (const [id, m] of this.marks) {
+      if (m.ring.destroyed) continue;
+      m.press.visible = id === this.pressed;
+      m.ring.visible = id === this.pressed || id === this.pointed?.id;
+    }
+    this.wake();
+  }
+
+  // The label by the room under the pointer: its name in full, how it's doing, and the small
+  // print that can't be read from this far out. Names come from outside, so text only.
+  private showTag(): void {
+    const tag = this.tag;
+    if (!tag) return;
+    const room = this.floor?.rooms.find((r) => r.id === this.pointed?.id);
+    tag.hidden = !room;
+    if (!room) return;
+    const other: Partial<Record<Room['kind'], string>> = { desk: 'reports for you', lounge: 'what the rooms learned', archive: `${room.count ?? 0} quieter projects` };
+    const state = this.lights.get(room.id)?.state;
+    const name = document.createElement('b');
+    name.textContent = room.name;
+    const how = document.createElement('span');
+    const here = this.peopleIn(room.id);
+    const news = (state === 'ready' || state === 'asleep') && this.waiting().some((x) => x.kind === 'news' && here.includes(x.id));
+    how.textContent = news ? 'has news for you' : state ? STATE_WORDS[state] : (other[room.kind] ?? '');
+    how.className = state ?? '';
+    tag.replaceChildren(name, how);
+    if (room.project) {
+      const last = document.createElement('small');
+      last.textContent = `last worked on ${ago(room.project.lastActive)}`;
+      tag.append(last);
+    }
+    this.seen.s = NaN; // placed on the next frame
+  }
+
+  // Who belongs in a room.
+  private peopleIn(roomId: string): string[] {
+    const r = this.floor?.rooms.find((x) => x.id === roomId);
+    if (!r) return [];
+    if (r.kind === 'manager') return ['manager'];
+    if (r.staff) return [r.staff.id];
+    return [`lead:${r.id}`];
+  }
+
+  // Lights, sleepers and raised hands, from the same facts as the markers over people's heads.
+  private lit = ''; // the facts the lights were last drawn from; empty after a redraw of the floor
+  private showStates(): void {
+    if (!this.floor || !this.sessions || !this.bubbles) return; // not known yet: leave everyone as drawn
+    const waiting = new Map(this.bubbles.waiting().map((x) => [x.id, x.kind]));
+    // Asked on every refresh: a still office redraws only when someone's state has changed.
+    const facts = JSON.stringify([this.sessions, [...waiting].sort()]);
+    if (facts === this.lit) {
+      if (this.pointed) this.showTag();
+      return;
+    }
+    this.lit = facts;
+    for (const room of this.floor.rooms) {
+      const light = this.lights.get(room.id);
+      if (!light || (room.kind !== 'project' && room.kind !== 'manager' && room.kind !== 'staff')) continue;
+      const lit: { x: number; y: number }[] = [];
+      const now = this.peopleIn(room.id).map((id) => {
+        const n = { session: this.sessions![id], blocked: waiting.get(id) === 'stuck', asks: waiting.get(id) === 'asks' };
+        const p = this.people.get(id);
+        if (p) {
+          p.asleep = id !== 'manager' && !n.session && !n.blocked && !n.asks;
+          p.hand = n.blocked || n.asks;
+          if (n.session === 'busy') lit.push({ x: p.home.x - room.x * TILE + 18, y: p.home.y - room.y * TILE + 34 });
+        }
+        return n;
+      });
+      let state: RoomState = roomState(now);
+      if (room.kind === 'manager' && state === 'asleep') state = 'ready'; // your manager's lamp stays on
+      light.set(state, lit);
+    }
+    if (this.pointed) this.showTag(); // after the lights, whose state it reads
+    this.wake(300);
+  }
+
+  // ---- For the strip in the top bar ----
+
+  onWaiting?: () => void; // who is waiting, or who is working, may have changed
+
+  waiting(): { id: string; room: string; kind: 'stuck' | 'asks' | 'news'; text: string }[] {
+    return (this.bubbles?.waiting() ?? []).map((x) => ({ ...x, room: this.roomNameOf(x.id) }));
+  }
+
+  working(): { id: string; room: string }[] {
+    return Object.entries(this.sessions ?? {})
+      .filter(([id, st]) => st === 'busy' && this.people.has(id))
+      .map(([id]) => ({ id, room: this.roomNameOf(id) }));
+  }
+
+  private roomNameOf(id: string): string {
+    return id === 'manager' ? (this.floor?.names?.manager ?? 'Manager') : (this.roomOf(id)?.name ?? '');
+  }
+
+  // the owner asked to see someone: go there now, wherever the view was, and open what they
+  // have to say. The view stays while their bubble is open, then goes back to the whole floor.
+  visit(id: string): void {
+    const room = this.roomOf(id) ?? this.floor?.rooms.find((r) => r.id === id);
+    if (!room) return;
+    const now = performance.now();
+    this.cam = { ...(this.near(room) ?? this.fitView()), until: now + 9000, since: now, asked: true };
+    this.wake();
+    this.bubbles?.close();
+    this.bubbles?.open(id);
+  }
+
+  // ---- Rooms by keyboard: one stop for Tab, arrows between rooms, Enter goes in ----
+
+  private drawKeys(floor: Floor): void {
+    const layer = this.keyLayer;
+    if (!layer) return;
+    const had = this.keyRoom();
+    const rooms = floor.rooms.filter((r) => r.kind !== 'staff').sort((a, b) => Number(b.kind === 'manager') - Number(a.kind === 'manager') || a.y - b.y || a.x - b.x);
+    this.keys = new Map(
+      rooms.map((r, i) => {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.tabIndex = i ? -1 : 0;
+        b.addEventListener('focus', () => {
+          for (const x of this.keys.values()) x.tabIndex = x === b ? 0 : -1;
+          if (!b.matches(':focus-visible')) return;
+          this.point({ id: r.id, by: 'key' });
+          if (this.offScreen(r)) this.visit(r.id);
+        });
+        b.addEventListener('blur', () => {
+          if (this.pointed?.by === 'key') this.point(undefined);
+        });
+        b.addEventListener('click', () => this.enter(r, this.handlers!));
+        return [r.id, b];
+      }),
+    );
+    layer.replaceChildren(...this.keys.values());
+    if (had) this.keys.get(had)?.focus({ preventScroll: true });
+  }
+
+  private keyRoom(): string | undefined {
+    return [...this.keys].find(([, b]) => b === document.activeElement)?.[0];
+  }
+
+  private arrow(e: KeyboardEvent): void {
+    const dir = ({ ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'up', ArrowDown: 'down' } as Record<string, Dir>)[e.key];
+    const from = this.keyRoom();
+    if (!dir || !from || !this.floor || e.metaKey || e.ctrlKey || e.altKey) return;
+    const to = nextRoom(this.floor.rooms.filter((r) => this.keys.has(r.id)), from, dir);
+    if (!to) return; // nothing that way: the key keeps its usual job
+    e.preventDefault();
+    this.keys.get(to)?.focus({ preventScroll: true });
+  }
+
+  private onScreen(room: Room): { x: number; y: number; w: number; h: number } {
+    const s = this.world.scale.x * TILE;
+    return { x: this.world.x + room.x * s, y: this.world.y + room.y * s, w: room.w * s, h: room.h * s };
+  }
+
+  private offScreen(room: Room): boolean {
+    const b = this.onScreen(room);
+    return b.x < 0 || b.y < 0 || b.x + b.w > this.app.screen.width || b.y + b.h > this.app.screen.height;
+  }
+
+  // After the view moves: names at a readable size, keyboard buttons and the label on their rooms.
+  private follow(): void {
+    const { x, y } = this.world;
+    const s = this.world.scale.x;
+    if (!this.floor || (x === this.seen.x && y === this.seen.y && s === this.seen.s)) return;
+    if (s !== this.seen.s) for (const l of this.lights.values()) l.zoom(s);
+    this.seen = { x, y, s };
+    for (const room of this.floor.rooms) {
+      const at = this.onScreen(room);
+      const b = this.keys.get(room.id);
+      if (b) {
+        b.style.transform = `translate(${at.x}px, ${at.y}px)`;
+        b.style.width = `${at.w}px`;
+        b.style.height = `${at.h}px`;
+      }
+      if (this.tag && !this.tag.hidden && this.pointed?.id === room.id) {
+        const tw = this.tag.offsetWidth;
+        const th = this.tag.offsetHeight;
+        const left = Math.max(6, Math.min(this.app.screen.width - tw - 6, at.x + at.w / 2 - tw / 2));
+        const below = at.y + at.h + 6;
+        const top = below + th < this.app.screen.height - 60 ? below : Math.max(6, at.y - th - 6);
+        this.tag.style.transform = `translate(${Math.round(left)}px, ${Math.round(top)}px)`;
+      }
+    }
+  }
+
+  // The clock on your manager's wall tells the time.
+  private tellTime(): void {
+    const c = this.clock;
+    if (!c || c.g.destroyed) return;
+    const d = new Date();
+    const at = `${d.getHours()}:${d.getMinutes()}`;
+    if (c.at === at) return;
+    c.at = at;
+    c.g.clear();
+    const hand = (turn: number, len: number, width: number) => {
+      const a = turn * Math.PI * 2;
+      c.g.moveTo(c.x, c.y).lineTo(c.x + Math.sin(a) * len, c.y - Math.cos(a) * len).stroke({ color: 0x2a2230, width });
+    };
+    hand(((d.getHours() % 12) + d.getMinutes() / 60) / 12, 5, 2.4);
+    hand(d.getMinutes() / 60, 8, 1.4);
   }
 
   private window(g: Graphics, x: number, y: number, w: number, h: number, s: number): void {
@@ -586,9 +872,9 @@ export class Office {
   }
 
   // A name plate in front of the desk, with the model pill inside it on the right.
-  private plate(c: Container, name: string, cx: number, y: number, accent: number, pill?: Container): void {
+  private plate(c: Container, name: string, cx: number, y: number, pill?: Container): void {
     const th = this.th;
-    const t = new PIXI.Text({ text: name, style: { fontFamily: 'ui-rounded, system-ui, sans-serif', fontSize: 10, fontWeight: '700', fill: th.night ? accent : th.plateText } });
+    const t = new PIXI.Text({ text: name, style: { fontFamily: 'ui-rounded, system-ui, sans-serif', fontSize: 10, fontWeight: '700', fill: th.plateText } });
     const gap = pill ? 5 : 0;
     const inner = t.width + gap + (pill?.width ?? 0);
     const left = cx - inner / 2;
@@ -652,7 +938,7 @@ export class Office {
     this.addScreen(`lead:${room.id}`, c, deskX, deskY, themed);
     const pill = this.modelPill(room.model ?? 'opus');
     this.pills.set(`lead:${room.id}`, pill);
-    this.plate(c, room.lead ? room.lead.name : 'lead: hiring', w / 2, Math.min(h - 22, deskY + 44), accent, pill);
+    this.plate(c, room.lead ? room.lead.name : 'lead: hiring', w / 2, Math.min(h - 22, deskY + 44), pill);
   }
 
   private furnishArchive(g: Graphics, room: Room): void {
@@ -735,7 +1021,7 @@ export class Office {
     c.addChild(tag, text);
     this.deskBadge = { tag, text };
     this.showDesk(this.deskUnread);
-    this.plate(c, 'You', w / 2, Math.min(h - 22, deskY + 44), 0x7d9cc9);
+    this.plate(c, 'You', w / 2, Math.min(h - 22, deskY + 44));
   }
 
   // How many reports on the owner's desk they haven't opened: a red tag on the pile.
@@ -764,7 +1050,7 @@ export class Office {
     c.addChild(front);
     this.addScreen(st.id, c, deskX, deskY);
     const pill = this.modelPill('sonnet');
-    this.plate(c, st.name, w / 2, Math.min(h - 22, deskY + 44), 0x24292f, pill);
+    this.plate(c, st.name, w / 2, Math.min(h - 22, deskY + 44), pill);
   }
 
   private furnishManager(c: Container, g: Graphics, room: Room): void {
@@ -792,9 +1078,13 @@ export class Office {
     g.rect(sx - 5, sy + 6, 9, 24).fill(th.night ? 0x632f2f : 0xa8403d);
     g.rect(sx + 80, sy + 6, 9, 24).fill(th.night ? 0x632f2f : 0xa8403d);
     g.rect(sx + 10, sy + 4, 18, 10).fill(0xf2cc8f);
-    g.rect(w - 44, WALL_H + 34, 14, 5).fill(0x6b4a2f);
-    g.poly([w - 46, WALL_H + 16, w - 28, WALL_H + 16, w - 32, WALL_H + 34, w - 42, WALL_H + 34]).fill(0xf2c84b);
-    g.rect(w - 52, WALL_H + 39, 30, 4).fill(th.trim);
+    const cx = w - 37;
+    const cy = WALL_H + 26;
+    g.circle(cx, cy, 12).fill(th.trim);
+    g.circle(cx, cy, 10).fill(th.night ? 0xdfe2f5 : 0xfffdf7);
+    this.clock = { g: new PIXI.Graphics(), x: cx, y: cy, at: '' };
+    c.addChild(this.clock.g);
+    this.tellTime();
     if (th.night) this.glow(g, 36, h - 52, 40, 0xffd36b, 0.3);
     c.addChild(wb);
     // Click the whiteboard: the project board.
@@ -956,6 +1246,7 @@ export class Office {
   private busyUntil = new Map<string, number>();
   private wasBusy = new Set<string>();
   showSessions(busy: Record<string, 'busy' | 'idle'>): void {
+    this.sessions = busy;
     const now = performance.now();
     for (const [id, state] of Object.entries(busy)) {
       if (state !== 'busy') continue;
@@ -1452,19 +1743,53 @@ export class Office {
 
   // Everyone on the floor now: id, first name, room name.
   cast(): { id: string; first: string; room: string }[] {
-    return [...this.people].map(([id, p]) => { const s = this.speaker(id, p); return { id, first: s.name, room: s.role }; });
+    // Sleepers aren't chatting: no gags, props or moves for them.
+    return [...this.people].filter(([, p]) => !p.asleep).map(([id, p]) => { const s = this.speaker(id, p); return { id, first: s.name, room: s.role }; });
   }
 
   // Questions people need the owner to answer: a "?" over each one's head.
   showAsks(asks: Record<string, AskInfo>, answer: (askId: string, answer: Answer) => Promise<string | null>, still?: (sha: string) => Promise<string | undefined>): void {
     if (!this.bubbles) return;
-    this.bubbles.onAnswer = answer;
+    this.bubbles.onAnswer = async (askId, a) => {
+      const who = Object.entries(asks).find(([, x]) => x.id === askId)?.[0];
+      const err = await answer(askId, a);
+      if (!err && who) this.thanks(who);
+      return err;
+    };
     if (still) this.bubbles.loadStill = still;
     for (const id of this.bubbles.askIds()) if (!asks[id]) this.bubbles.clearAsk(id);
     for (const [id, a] of Object.entries(asks)) {
       const p = this.people.get(id);
       if (p) this.bubbles.ask(this.speaker(id, p), a);
     }
+  }
+
+  // The answer reached them: a green tick goes up, and they hop.
+  private thanks(id: string): void {
+    const p = this.people.get(id);
+    if (!p || p.root.destroyed) return;
+    const at = p.position;
+    const steps = [[0, 2], [1, 3], [2, 4], [3, 3], [4, 2], [5, 1], [6, 0]] as const;
+    const g = new PIXI.Graphics();
+    for (const [x, y] of steps) g.rect(x * 5 - 3, y * 5 - 3, 11, 16).fill(0x1d3b2a);
+    for (const [x, y] of steps) g.rect(x * 5, y * 5, 5, 10).fill(0x6cc18a);
+    const c = new PIXI.Container();
+    c.addChild(g);
+    c.position.set(at.x, at.y - 34);
+    this.world.addChild(c);
+    const still = this.lessMotion.matches;
+    this.fx.push({
+      c,
+      t: 0,
+      ms: 1800,
+      step: (k) => {
+        if (!still) c.y = at.y - 34 - 14 * Math.min(1, k * 4);
+        c.alpha = Math.min(1, (1 - k) * 4);
+      },
+    });
+    p.hand = false;
+    if (!still) p.trick('hop');
+    this.wake();
   }
 
   // Whose session is stopped on a permission prompt (or its own question) in their room, and on what.
@@ -1487,10 +1812,13 @@ export class Office {
       if (st === 'busy' && p) working.push(this.speaker(id, p));
     }
     this.bubbles.setWorking(working);
+    this.showStates();
+    this.onWaiting?.();
   }
 
   private speaker(id: string, p: Person): Speaker {
     const room = id === 'manager' ? undefined : this.roomOf(id);
+    const home = room ?? this.floor?.rooms.find((r) => r.kind === 'manager');
     return {
       id,
       name: id === 'manager' ? (this.floor?.names?.manager ?? 'Manager') : p.name.split(' ')[0]!,
@@ -1500,7 +1828,8 @@ export class Office {
         if (p.root.destroyed) return null;
         const g = p.root.getGlobalPosition();
         const s = this.world.scale.x;
-        return { x: g.x + 18 * s, y: g.y + 4 * s, foot: g.y + 46 * s };
+        // `wall`: where the wall with the room's name on it ends; `half`: half a head's width.
+        return { x: g.x + 18 * s, y: g.y + 4 * s, foot: g.y + 46 * s, half: 13 * s, ...(home ? { wall: this.world.y + (home.y * TILE + WALL_H - 6) * s } : {}) };
       },
     };
   }
@@ -1562,21 +1891,28 @@ export class Office {
 
   // Glide to someone's room at a readable zoom, hold, then drift back to the whole floor.
   focus(id: string): void {
-    if (!this.floor || performance.now() - this.lastTouch < 12_000) return;
+    const now = performance.now();
+    if (!this.floor || now - this.lastTouch < 12_000 || this.cam?.asked) return;
     const room = this.roomOf(id);
-    if (!room) return;
+    const to = room && this.near(room);
+    if (to) this.cam = { ...to, until: now + 9000, since: now };
+  }
+
+  // The view that shows a room close up; nothing when the whole floor already does.
+  private near(room: Room): { x: number; y: number; s: number } | undefined {
     const sw = this.app.screen.width;
     const sh = this.app.screen.height;
     // Big enough to read, small enough that the room and its neighbours show.
     const s = Math.min(1.3, Math.max(this.fitScale * 1.5, Math.min(sw / ((room.w + 8) * TILE), sh / ((room.h + 7) * TILE))));
-    if (s <= this.fitScale * 1.05) return; // the whole floor is already this big
+    if (s <= this.fitScale * 1.05) return undefined; // the whole floor is already this big
     const cx = (room.x + room.w / 2) * TILE;
     const cy = (room.y + room.h / 2) * TILE;
-    this.cam = { x: sw / 2 - cx * s, y: sh / 2 - cy * s, s, until: performance.now() + 9000 };
+    return { x: sw / 2 - cx * s, y: sh / 2 - cy * s, s };
   }
 
   private animate(dt: number): void {
     this.t += dt;
+    let gliding = false;
     let moving = false;
     for (const p of this.people.values()) {
       p.tick(dt, this.t, !this.animated);
@@ -1623,20 +1959,29 @@ export class Office {
     }
     // The camera eases towards its target; after the hold, back to the whole floor.
     if (this.cam && this.floor) {
-      if (performance.now() - this.lastTouch < 12_000) this.cam = null;
+      if (this.lastTouch > this.cam.since) this.cam = null; // the owner took hold of the floor
       else {
-        const done = performance.now() > this.cam.until;
+        if (this.cam.asked && this.bubbles?.openFor) this.cam.until = Math.max(this.cam.until, now + 3000); // still reading
+        const done = now > this.cam.until;
         const t = done ? this.fitView() : this.cam;
-        const k = Math.min(1, dt / 450);
+        // A still office wakes from one frame a second: a long frame must not skip the glide.
+        const k = this.lessMotion.matches ? 1 : Math.min(dt, 50) / 450;
         const s = this.world.scale.x + (t.s - this.world.scale.x) * k;
-        this.world.scale.set(s);
-        this.world.position.set(this.world.x + (t.x - this.world.x) * k, this.world.y + (t.y - this.world.y) * k);
-        if (done && Math.abs(s - t.s) < 0.002) {
+        const x = this.world.x + (t.x - this.world.x) * k;
+        const y = this.world.y + (t.y - this.world.y) * k;
+        gliding = Math.abs(x - t.x) + Math.abs(y - t.y) > 0.5 || Math.abs(s - t.s) > 0.002;
+        this.world.scale.set(gliding ? s : t.s);
+        this.world.position.set(gliding ? x : t.x, gliding ? y : t.y);
+        if (done && !gliding) {
           this.cam = null;
           this.fit();
         }
       }
     }
+    if (this.pressed && this.gestured) this.press(undefined); // a drag, not a press
+    this.follow();
+    this.tellTime();
+    for (const l of this.lights.values()) l.tick(this.t, !this.animated);
     this.bubbles?.tick(dt);
     if (this.animated) {
       this.sign?.tick(dt, this.t);
@@ -1647,7 +1992,7 @@ export class Office {
     }
     // Still: emblems, the sign, the chat-tab ring and the little scenes around the building stay still.
     const fading = [...this.props.values()].some((pr) => pr.g.alpha > 0 && pr.g.alpha < 1);
-    const active = moving || fading || this.cam !== null || this.fx.length > 0 || this.sparks.length > 0 || performance.now() < this.wakeUntil;
+    const active = moving || fading || gliding || this.fx.length > 0 || this.sparks.length > 0 || performance.now() < this.wakeUntil;
     this.app.ticker.maxFPS = active ? 0 : 1;
   }
 

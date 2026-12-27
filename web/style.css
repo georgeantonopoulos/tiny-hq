@@ -39,7 +39,26 @@ body {
   background: linear-gradient(135deg, var(--accent) 50%, var(--manager) 50%);
   box-shadow: 0 0 0 2px #0003;
 }
-.status { color: var(--muted); font-size: 13px; flex: 1; }
+.status { color: var(--muted); font-size: 13px; }
+.status:empty { display: none; }
+/* Who needs you: one chip per person waiting, coloured like the marker over their head. */
+.strip { flex: 1; min-width: 0; max-height: 72px; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; overflow: auto; scrollbar-width: none; padding: 3px; margin: -7px -3px; }
+.strip-calm { color: var(--muted); font-size: 13px; white-space: nowrap; }
+.chip-now { --chip: var(--line); display: flex; align-items: center; gap: 7px; flex: none; max-width: 100%; height: 30px; padding: 0 10px; border: 1px solid var(--chip); border-radius: 6px; background: color-mix(in srgb, var(--chip) 16%, var(--panel)); color: var(--text); font: 500 13px var(--font); white-space: nowrap; cursor: pointer; overflow: hidden; }
+.chip-now canvas { width: 36px; height: 48px; margin: 20px -6px 0 -9px; image-rendering: pixelated; }
+.chip-now b { font-weight: 700; max-width: 18ch; overflow: hidden; text-overflow: ellipsis; }
+.chip-now.stuck { --chip: #e8604c; }
+.chip-now.asks { --chip: #5bb8e8; }
+.chip-now.news { --chip: var(--accent); }
+.chip-now.working { color: var(--muted); }
+.chip-now:hover { background: color-mix(in srgb, var(--chip) 34%, var(--panel)); }
+.chip-now:active { transform: translateY(2px); }
+.chip-now:focus-visible { outline: 2px solid #fff; outline-offset: 1px; }
+@media (prefers-reduced-motion: no-preference) {
+  .chip-now { transition: background 0.12s, transform 0.08s; }
+  .chip-now.stuck canvas, .chip-now.asks canvas { animation: chip-in 0.36s steps(4) both; }
+}
+@keyframes chip-in { from { transform: translateY(26px); } }
 /* The usage board: Claude and Codex, each with its 5-hour and weekly window. */
 .usage { display: flex; flex-direction: column; gap: 2px; font-size: 12px; color: var(--muted); }
 .usage .meter { display: flex; align-items: center; gap: 10px; white-space: nowrap; }
@@ -236,7 +255,10 @@ button.ghost:hover { color: var(--text); }
 
 /* Phones: the header stays one line. */
 @media (max-width: 600px) {
-  .topbar { gap: 8px; padding: 8px 10px; flex-wrap: nowrap; }
+  .topbar { gap: 8px 6px; padding: 8px 10px; flex-wrap: wrap; }
+  .strip { order: 1; flex: 1 0 100%; flex-wrap: nowrap; margin: -3px; }
+  .topbar .chip-now { height: 40px; padding: 0 12px; }
+  .chip-now canvas { margin-top: 12px; }
   .brand { font-size: 0; gap: 0; flex: none; } /* just the logo: the usage board needs the room */
   .usage, .mic { flex: none; }
   .mic { width: 32px; height: 32px; }
@@ -245,6 +267,10 @@ button.ghost:hover { color: var(--text); }
   .usage { font-size: 11px; }
   .usage strong { width: auto; }
   .topbar button { padding: 6px 10px; font-size: 13px; }
+  .topbar .sound-btn { padding: 0; }
+  .topbar .usage { margin-right: auto; }
+  .topbar #refresh { flex: none; width: 32px; height: 32px; padding: 0; border-radius: 50%; font-size: 0; }
+  .topbar #refresh::before { content: "\21bb"; font-size: 17px; }
   .hint { display: none; }
 }
 
@@ -385,6 +411,9 @@ body.resizing { user-select: none; }
   content: ""; position: absolute; left: 50%; top: 100%; margin: 3px 0 0 -5px;
   border: 5px solid transparent; border-bottom: 0; border-top-color: #221d28;
 }
+/* Beside the head: the point turns to face them. */
+.mark.beside .badge::after { left: 0; top: 50%; margin: -5px 0 0 -7px; border: 5px solid transparent; border-left: 0; border-right-color: #221d28; }
+.mark.beside.left .badge::after { left: 100%; margin-left: 2px; border-left: 5px solid #221d28; border-right: 0; }
 .mark .badge.new { background: linear-gradient(#ffd66b, #f2b544); }
 .mark .badge.old { background: linear-gradient(#f4ecd6, #d9cfb4); opacity: .6; font-size: 12px; animation: none; } /* read already: quiet, still tappable */
 .mark .badge.old:hover { opacity: 1; }
@@ -413,6 +442,17 @@ body.animated .mark.pop .badge:not(.work):not(.old) { animation: mark-pop 420ms 
 body.animated .card-status.busy::before { animation: pulse 1s ease-in-out infinite; }
 @media (prefers-reduced-motion: reduce) { .mark .badge, .mark.pop .badge:not(.work), .mark .badge.work i { animation: none; } }
 .card { z-index: 2; }
+/* Rooms by keyboard: an unseen button over each room. The tag says how the room is doing. */
+.room-keys { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
+.room-keys button { position: absolute; left: 0; top: 0; padding: 0; border: 0; border-radius: 4px; background: none; opacity: 0; }
+.room-keys button:focus-visible { opacity: 1; outline: 3px solid #fff; outline-offset: -4px; }
+.room-tag { position: absolute; left: 0; top: 0; z-index: 2; display: flex; flex-direction: column; max-width: 260px; padding: 6px 10px; border: 2px solid var(--accent); border-radius: 4px; background: #1d1a24f2; color: var(--text); font-size: 13px; line-height: 1.35; pointer-events: none; }
+.room-tag[hidden] { display: none; }
+.room-tag b { overflow-wrap: anywhere; }
+.room-tag small { color: var(--muted); font-size: 12px; }
+.room-tag .stuck { color: #ff9a8a; }
+.room-tag .asks { color: #9fe0ff; }
+.room-tag .working { color: #ffd98a; }
 @media (max-width: 600px) { .bubble { font-size: 12px; max-width: min(230px, 78%); } .bubble.open { width: min(320px, calc(100% - 12px)); } .mark .badge { width: 26px; height: 28px; font-size: 17px; line-height: 24px; } }
 
 /* The room card: the character first, then what they're doing, the model, the way in. */

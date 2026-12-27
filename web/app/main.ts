@@ -14,7 +14,10 @@ import { rollOuting, type Outing } from './outings.ts';
 import { Sound, wireSoundSwitch } from './sound.ts';
 import { wireAwakeSwitch } from './awake.ts';
 import { wireAnimSwitch } from './anim-switch.ts';
+import { Strip } from './strip.ts';
 import { darker, lookFor, MANAGER_TIE, paintCanvas, personPixels, withRoomLook } from './sprites.ts';
+
+const MANAGER_WHO = { personality: 'Runs Tiny HQ: hands out the jobs, keeps the whiteboard, and reports back.', palette: { skin: '#e8b48f', hair: '#6b4a2f', shirt: '#3f6fb5' } };
 
 const $ = (id: string) => document.getElementById(id) as HTMLElement;
 
@@ -25,6 +28,7 @@ const MANAGER_LINES = (owner: string): string[] => [
   `Door is open, ${owner}. Metaphorically. The actual door is shy.`,
   `Welcome back, ${owner}. The coffee machine has prepared a short presentation.`,
 ];
+
 
 // The locked door. Over Tailscale it explains pairing (a new phone, or one
 // that was forgotten or not used for 30 days).
@@ -87,14 +91,14 @@ async function start(): Promise<void> {
     }
     const isManager = room.kind === 'manager';
     const id = isManager ? 'manager' : `lead:${room.id}`;
-    const who = isManager ? { name: managerName(), personality: 'Runs the office: hands out the jobs, keeps the whiteboard, and reports back.', palette: { skin: '#e8b48f', hair: '#6b4a2f', shirt: '#3f6fb5' } } : room.lead;
+    const who = isManager ? { name: managerName(), ...MANAGER_WHO } : room.lead;
     // Header: their face, their name, and where they work.
     const head = el('div', 'card-head');
     const face = document.createElement('canvas');
     face.width = 36;
     face.height = 48;
     face.className = 'card-face';
-    if (who) paintCanvas(face, personPixels(who.palette, isManager ? MANAGER_TIE : darker(who.palette.shirt), 'idle', isManager ? lookFor('Manager') : withRoomLook(lookFor(who.name), office.characterOf(room.project?.path))));
+    if (who) paintFace(face, who, isManager, room);
     const title = el('div', 'card-title');
     title.append(el('h2', '', who?.name ?? room.name), el('div', 'card-where', isManager ? 'Manager · the whole office' : `${room.name} · ${shortPath(room.project?.path ?? '')}`));
     head.append(face, title);
@@ -223,6 +227,18 @@ async function start(): Promise<void> {
     return room?.lead?.name.split(' ')[0] ?? room?.name ?? id;
   };
 
+  // The same face on their card and in the top bar.
+  const paintFace = (canvas: HTMLCanvasElement, who: NonNullable<Room['lead']>, isManager: boolean, room?: Room): void =>
+    paintCanvas(canvas, personPixels(who.palette, isManager ? MANAGER_TIE : darker(who.palette.shirt), 'idle', isManager ? lookFor('Manager') : withRoomLook(lookFor(who.name), office.characterOf(room?.project?.path))));
+  const strip = new Strip($('strip'), (id) => office.visit(id), (id, canvas) => {
+    const room = office.current?.rooms.find((r) => id === `lead:${r.id}`);
+    const who = id === 'manager' ? { name: managerName(), ...MANAGER_WHO } : room?.lead;
+    if (!who) return false;
+    paintFace(canvas, who, id === 'manager', room);
+    return true;
+  });
+  office.onWaiting = () => strip.show(office.waiting(), office.working());
+
   const handlers = {
     onRoom: (room: Room) => showCard(room),
     onManager: () => {
@@ -299,7 +315,8 @@ async function start(): Promise<void> {
     office.showSessions(sessions);
     const projects = floor.rooms.filter((r) => r.kind === 'project').length;
     const archived = floor.rooms.find((r) => r.kind === 'archive')?.count ?? 0;
-    $('status').textContent = `${projects} project rooms${archived ? ` · ${archived} in the archive` : ''} · scanned ${ago(floor.generatedAt)}`;
+    $('status').textContent = ''; // the strip beside it says who needs the owner
+    $('refresh').title = `Re-scan projects (${projects} project rooms${archived ? ` · ${archived} in the archive` : ''}, scanned ${ago(floor.generatedAt)})`;
   }
 
   // Who's working: checked while the page is open and visible, never in the background.

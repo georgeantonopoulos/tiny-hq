@@ -44,6 +44,9 @@ export class Person {
   readonly #dots: Graphics = new PIXI.Graphics();
   mood: 'idle' | 'working' | 'blocked' = 'idle';
   #trick: { kind: 'spin' | 'hop'; t: number; face: number } | undefined; // a happening's little move (see antics.ts)
+  readonly #tall: number;
+  readonly #palette: Palette;
+  #shadow: Graphics | undefined;
 
   constructor(o: { id: string; name: string; palette: Palette; tie: string; home: Point; homeParent: Container; homeIndex?: number; phase?: number; pixels?: (f: Frame) => Pixels; character?: Character; px?: number }) {
     this.id = o.id;
@@ -56,6 +59,8 @@ export class Person {
     const idle = o.pixels ? o.pixels('idle') : undefined;
     this.#half = ((idle?.[0]?.length ?? SPRITE_W) * px) / 2;
     const tall = (idle?.length ?? 16) * px;
+    this.#tall = tall;
+    this.#palette = o.palette;
     const draw = (f: Frame) => {
       const g = new PIXI.Graphics();
       drawPixels(g, o.pixels ? o.pixels(f) : personPixels(o.palette, o.tie, f, look, o.character), 0, 0, px);
@@ -79,6 +84,58 @@ export class Person {
     this.#dots.visible = false;
     this.root.addChild(this.#dots);
     this.#goHome(o.homeIndex);
+  }
+
+  // Nobody at the keyboard: head down, eyes shut. Only at their own desk, never on the move.
+  asleep = false;
+  #roused = 0; // looked up at the pointer, until this time
+  #zz?: Graphics;
+  #arm?: Graphics;
+
+  // The pointer is on their room: a sleeper lifts their head for a moment.
+  rouse(ms: number): void {
+    this.#roused = performance.now() + ms;
+  }
+
+  // A hand in the air while they need an answer.
+  set hand(up: boolean) {
+    if (up && !this.#arm) {
+      const g = new PIXI.Graphics();
+      // Drawn from the shoulder up, in the sprite's own 3px squares.
+      g.rect(-3, -15, 6, 15).fill(this.#palette.shirt).rect(-3, -21, 6, 6).fill(this.#palette.skin);
+      g.position.set(this.#half + 16.5, this.#tall * 0.62);
+      this.addToBody(g);
+      this.#arm = g;
+    }
+    if (this.#arm) this.#arm.visible = up;
+  }
+
+  // Head down over the desk, with a few z's. The z's drift only when the page moves.
+  #doze(t: number, still: boolean): boolean {
+    const down = this.asleep && performance.now() > this.#roused && !this.typing && !this.#trick;
+    this.#body.rotation = down ? 0.12 : 0;
+    if (!down) {
+      if (this.#zz) this.#zz.visible = false;
+      return false;
+    }
+    if (!this.#zz) {
+      this.#zz = new PIXI.Graphics();
+      this.root.addChild(this.#zz);
+    }
+    const g = this.#zz.clear();
+    g.visible = true;
+    for (let i = 0; i < 2; i++) {
+      const k = still ? 0.35 + i * 0.4 : (t / 3200 + this.#phase * 0.37 + i * 0.5) % 1;
+      const u = 2 + i * 0.6; // a pixel z, five squares wide
+      const x = this.#half + 10 + k * 14;
+      const y = -2 - k * 20;
+      const a = still ? 0.9 : Math.min(1, 4 * k, 3 * (1 - k)) * 0.9;
+      g.rect(x, y, u * 4, u).rect(x + u * 2, y + u, u, u).rect(x + u, y + u * 2, u, u).rect(x, y + u * 3, u * 4, u).fill({ color: 0xdfe6ff, alpha: a });
+    }
+    this.#setFrame('blink');
+    this.#dots.visible = false;
+    this.#body.y = 7 + (still ? 0 : Math.round(Math.sin((t + this.#phase * 97) / 1300)));
+    return true;
   }
 
   // A happening's move, played at their desk: a chair spin or a happy hop (about a second).
@@ -149,7 +206,10 @@ export class Person {
   // still: no blinking or bobbing at rest (Tiny HQ is drawn still; see Office.animate).
   tick(dtMs: number, t: number, still = false): void {
     if (this.#bubble.visible && performance.now() > this.#until) this.#bubble.visible = false;
+    if (this.#arm?.visible) this.#arm.rotation = still ? 0.15 : 0.15 + Math.sin((t + this.#phase * 97) / 260) * 0.16;
     if (this.#path.length) {
+      if (this.#zz) this.#zz.visible = false;
+      this.#body.rotation = 0;
       const target = this.#path[0]!;
       const dx = target.x - this.root.x;
       const dy = target.y - this.root.y;
@@ -177,6 +237,7 @@ export class Person {
       this.#body.y = 0;
       return;
     }
+    if (this.#doze(t, still)) return;
     // At rest: blink now and then, and a gentle bob, faster when working or typing.
     if (still) t = 0;
     this.#nextBlink -= still ? 0 : dtMs;
