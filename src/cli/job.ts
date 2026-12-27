@@ -25,7 +25,7 @@ import { addAsk, asksPath, loadAsks, updateAsks } from '../team/asks.ts';
 import { normTarget } from '../team/posts.ts';
 import { holdWatch, holdWatchId, loadSchedule, saveSchedule, schedulePath } from '../team/schedule.ts';
 import { listDesk } from '../team/desk.ts';
-import { deskMissing, freshStart, briefPath, briefTemplate, CHECK_EVERY, MAX_ITEMS, MAX_OWED, MAX_WORDS, openItems, openOwed, trimOwed, describeJobs, emptySections, jobsPath, loadJobs, parseUntil, updateJobs, validJob, type CheckItem, type Job } from '../team/jobs.ts';
+import { isStopped, deskMissing, freshStart, briefPath, briefTemplate, CHECK_EVERY, MAX_ITEMS, MAX_OWED, MAX_WORDS, openItems, openOwed, trimOwed, describeJobs, emptySections, jobsPath, loadJobs, parseUntil, updateJobs, validJob, type CheckItem, type Job } from '../team/jobs.ts';
 
 const path = jobsPath(MANAGER_NOTES_DIR);
 const [cmd, ...rest] = process.argv.slice(2);
@@ -297,6 +297,10 @@ switch (cmd) {
     const itemsLeft = openItems(j);
     if (itemsLeft.length)
       fail(`Not done: ${j.id} still has unchecked items:\n${itemsLeft.map((c) => `  ${(j.items ?? []).indexOf(c) + 1}. ${c.text}`).join('\n')}\nVerify each, run job check ${j.id} done <number> "<proof>", then job done ${j.id}.`);
+    const cwd = realpathSync(process.cwd());
+    const settledAt = [MANAGER_DIR].some((d) => cwd === realpathSync(d) || cwd.startsWith(`${realpathSync(d)}/`)) ? Date.now() : undefined;
+    // Your manager dropping a job Tiny HQ had stopped also drops what its check found missing.
+    if (settledAt && isStopped(j) && j.owed) j.owed = j.owed.filter((o) => !o.check || o.delivered);
     const owedNow = openOwed(j);
     if (owedNow.length)
       fail(`Not done: ${j.id} still owes what was promised:\n${owedNow.map((o) => `  ${(j.owed ?? []).indexOf(o) + 1}. ${o.what}`).join('\n')}\nDeliver each, run job delivered ${j.id} <number> "<where it is>", then job done ${j.id}.`);
@@ -305,8 +309,6 @@ switch (cmd) {
     if (noDesk) fail(`Not done: ${noDesk}`);
     const { waitingFor: _w, holdFor: _hf, holdUntil: _hu, ...fin } = j;
     // Your manager closes a job after looking at it, so Tiny HQ doesn’t check it over again.
-    const cwd = realpathSync(process.cwd());
-    const settledAt = [MANAGER_DIR].some((d) => cwd === realpathSync(d) || cwd.startsWith(`${realpathSync(d)}/`)) ? Date.now() : undefined;
     put({ ...fin, status: 'done', settledAt, ...(desk ? { deskReport: desk } : {}), updatedAt: Date.now() });
     updateAsks(asksPath(MANAGER_NOTES_DIR), (all) => all.filter((a) => a.job !== fin.id));
     dropWatch(j.id);

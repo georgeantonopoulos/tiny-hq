@@ -87,3 +87,11 @@ test('in a full room a prop that opens a page keeps its spot over plain ones', (
   const flair = readFileSync(new URL('../web/app/flair.ts', import.meta.url), 'utf8');
   assert.match(flair, /const order = propOrder\(f\.props\)/);
 });
+
+test('a page can list what it saved', () => {
+  const script = /<script>([\s\S]*?)<\/script>/.exec(withStorage('<head></head>'))![1]!;
+  const win: { localStorage?: Record<string, unknown> & { length: number } } = {};
+  new Function('window', 'location', 'parent', script)(win, { hash: '#' + encodeURIComponent('{"best":"7"}') }, { postMessage() {} });
+  assert.deepEqual(Object.keys(win.localStorage!), ['best']);
+  assert.equal(win.localStorage!.length, 1);
+});

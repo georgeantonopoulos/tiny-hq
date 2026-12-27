@@ -56,7 +56,7 @@ export function withStorage(html: string): string {
 function send(){try{parent.postMessage({roomPageSave:d},'*')}catch(e){}}
 var s={getItem:function(k){k=String(k);return Object.prototype.hasOwnProperty.call(d,k)?d[k]:null},setItem:function(k,v){d[String(k)]=String(v);send()},
 removeItem:function(k){delete d[String(k)];send()},clear:function(){d={};send()},key:function(i){return Object.keys(d)[i]||null}};
-Object.defineProperty(s,'length',{get:function(){return Object.keys(d).length}});
+Object.defineProperty(s,'length',{configurable:true,get:function(){return Object.keys(d).length}});
 var p=new Proxy(s,{get:function(t,k){if(k in t)return t[k];return typeof k==='string'?t.getItem(k)===null?undefined:t.getItem(k):undefined},
 set:function(t,k,v){if(k in t)return false;t.setItem(k,v);return true},deleteProperty:function(t,k){t.removeItem(k);return true},
 has:function(t,k){return k in t||Object.prototype.hasOwnProperty.call(d,k)},ownKeys:function(){return Object.keys(d)},
