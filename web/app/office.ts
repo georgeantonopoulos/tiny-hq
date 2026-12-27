@@ -700,6 +700,7 @@ export class Office {
       rooms.map((r, i) => {
         const b = document.createElement('button');
         b.type = 'button';
+        b.setAttribute('aria-label', r.name);
         b.tabIndex = i ? -1 : 0;
         b.addEventListener('focus', () => {
           for (const x of this.keys.values()) x.tabIndex = x === b ? 0 : -1;

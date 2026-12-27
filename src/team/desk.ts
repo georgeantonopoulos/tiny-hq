@@ -368,8 +368,34 @@ export function moveDesk(dataDir: string, to: string): number {
         n++;
       } catch {}
     }
+    copyEarlierUpdates(from, to);
   }
   return n + copyFlatReports(dataDir);
+}
+
+// A project page's older updates roll into Archive/<page>/ files that the index doesn't list: a desk
+// that moves takes them along.
+function copyEarlierUpdates(from: string, to: string): void {
+  let names: string[] = [];
+  try {
+    names = readdirSync(join(from, ARCHIVE));
+  } catch {
+    return; // nothing archived yet
+  }
+  for (const name of names) {
+    try {
+      for (const file of readdirSync(join(from, ARCHIVE, name))) {
+        if (!file.startsWith(`${name}, earlier updates (`)) continue;
+        const src = join(from, ARCHIVE, name, file);
+        const dst = join(to, ARCHIVE, name, file);
+        if (!lstatSync(src).isFile() || existsSync(dst)) continue;
+        mkdirSync(dirname(dst), { recursive: true, mode: 0o700 });
+        copyFileSync(src, dst);
+      }
+    } catch {
+      // not a folder, or unreadable: the rest still move
+    }
+  }
 }
 
 // The file behind a report, only if it really is inside the desk folder (no symlinks out of it).
