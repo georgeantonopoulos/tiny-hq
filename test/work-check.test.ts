@@ -188,6 +188,8 @@ test('no finished job is left without an answer, and no passed one is checked ag
   assert.equal(second.then, 'cant', 'then your manager is told');
   assert.equal(due(second.job, quiet, now + 3_600_000, none), false, 'once');
   assert.equal(afterVerdict(job({ status: 'done', cants: 1, checkedAt: now }), { kind: 'cant', text: 'x' }, now, now).then, 'cant', 'a done job too');
+  const auto = afterVerdict(job({ auto: true, status: 'done' }), { kind: 'cant', text: 'x' }, now - 3_500_000, now - 3_400_000);
+  assert.equal(due(reread(auto.job), quiet, now, none), true, 'a task Tiny HQ opened itself is tried again too');
   const passed = afterVerdict(job({ status: 'ready' }), { kind: 'full' }, now - 100, now).job;
   assert.equal(due(passed, { ...quiet, workAt: now + 1 }, now + 3_600_000, none), false);
   assert.equal(due(job({ status: 'done', auto: true, checkedAt: now - 3_700_000 }), { ...quiet, workAt: undefined }, now, none), false, 'a question with no work behind it');

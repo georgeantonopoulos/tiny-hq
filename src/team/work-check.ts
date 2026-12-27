@@ -123,7 +123,7 @@ export function due(job: Job, room: RoomNow | undefined, now: number, closedByOw
     // Closed by its own passed check: that check isn't run again.
     if (job.status === 'done' && job.check?.state === 'full' && job.check.at >= job.updatedAt && !newWords) return false;
     // An office task that closed after a question with no work behind it has nothing to check.
-    if (job.status === 'done' && job.auto && !worked && !newWords) return false;
+    if (job.status === 'done' && job.auto && !worked && !newWords && !retry) return false;
     // A ready job waits for its check however long that takes; a done one is checked in its first day.
     if (retry || (job.status === 'ready' && unread)) return true;
     return now - job.updatedAt < DONE_RECENT_MS && moved;
