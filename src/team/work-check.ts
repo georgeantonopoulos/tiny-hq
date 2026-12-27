@@ -263,10 +263,10 @@ export function afterVerdict(job: Job, v: Verdict, at: number, now: number, clos
     j.check = { state: 'full', at: now };
     delete j.checkRounds;
     delete j.stoppedAt;
-    // A wait or a hold set while the check ran stands: the job isn't closed over it, and a send-back is
-    // remembered for the check after.
+    // The work passed, so there's nothing left to send back. A wait or a hold set while the check ran
+    // still stands: the job isn't closed over it.
     const parked = job.status === 'waiting' || job.status === 'proposed' || isHeld(job, now);
-    if (!parked) delete j.sentBack;
+    delete j.sentBack;
     // What it found missing before is there now.
     if (j.owed) j.owed = j.owed.map((o) => (o.check && !o.delivered ? { ...o, delivered: now, how: "Tiny HQ's check found it done" } : o));
     // Words that arrived while the check ran were never shown to it: those wait for the next check.

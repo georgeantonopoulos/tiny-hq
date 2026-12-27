@@ -25,7 +25,7 @@ import { addAsk, asksPath, loadAsks, updateAsks } from '../team/asks.ts';
 import { normTarget } from '../team/posts.ts';
 import { holdWatch, holdWatchId, loadSchedule, saveSchedule, schedulePath } from '../team/schedule.ts';
 import { listDesk } from '../team/desk.ts';
-import { isStopped, deskMissing, freshStart, briefPath, briefTemplate, CHECK_EVERY, MAX_ITEMS, MAX_OWED, MAX_WORDS, openItems, openOwed, trimOwed, describeJobs, emptySections, jobsPath, loadJobs, parseUntil, updateJobs, validJob, type CheckItem, type Job } from '../team/jobs.ts';
+import { deskMissing, freshStart, briefPath, briefTemplate, CHECK_EVERY, MAX_ITEMS, MAX_OWED, MAX_WORDS, openItems, openOwed, trimOwed, describeJobs, emptySections, jobsPath, loadJobs, parseUntil, updateJobs, validJob, type CheckItem, type Job } from '../team/jobs.ts';
 
 const path = jobsPath(MANAGER_NOTES_DIR);
 const [cmd, ...rest] = process.argv.slice(2);
@@ -299,8 +299,8 @@ switch (cmd) {
       fail(`Not done: ${j.id} still has unchecked items:\n${itemsLeft.map((c) => `  ${(j.items ?? []).indexOf(c) + 1}. ${c.text}`).join('\n')}\nVerify each, run job check ${j.id} done <number> "<proof>", then job done ${j.id}.`);
     const cwd = realpathSync(process.cwd());
     const settledAt = [MANAGER_DIR].some((d) => cwd === realpathSync(d) || cwd.startsWith(`${realpathSync(d)}/`)) ? Date.now() : undefined;
-    // Your manager dropping a job Tiny HQ had stopped also drops what its check found missing.
-    if (settledAt && isStopped(j) && j.owed) j.owed = j.owed.filter((o) => !o.check || o.delivered);
+    // Your manager closing a job is final: what Tiny HQ's check found missing goes with it.
+    if (settledAt && j.owed) j.owed = j.owed.filter((o) => !o.check || o.delivered);
     const owedNow = openOwed(j);
     if (owedNow.length)
       fail(`Not done: ${j.id} still owes what was promised:\n${owedNow.map((o) => `  ${(j.owed ?? []).indexOf(o) + 1}. ${o.what}`).join('\n')}\nDeliver each, run job delivered ${j.id} <number> "<where it is>", then job done ${j.id}.`);

@@ -71,7 +71,7 @@ test('your manager can drop a stopped job whose check still says something is mi
   assert.equal(cli(room, 'add', 'nodes', room, 'Node pictures', '--done', 'pictures sent').status, 0);
   const path = join(data, 'manager', 'jobs.json');
   const [job] = loadJobs(path);
-  writeFileSync(path, JSON.stringify({ jobs: [{ ...job, stoppedAt: Date.now() + 1000, owed: [{ what: 'found missing', at: 1, check: true }] }] }));
+  writeFileSync(path, JSON.stringify({ jobs: [{ ...job, owed: [{ what: 'found missing', at: 1, check: true }] }] }));
   const desk = fileReport(data, 'Node pictures', '# nodes', 'Room');
   assert.equal(cli(room, 'done', 'nodes', '--desk', desk.id).status, 2, 'the room cannot close over it');
   const closed = cli(boss, 'done', 'nodes', '--desk', desk.id);

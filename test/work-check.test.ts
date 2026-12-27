@@ -284,6 +284,6 @@ test('a FULL verdict leaves a wait or a hold set while the check ran', () => {
   for (const parked of [job({ ...sent, status: 'waiting' }), job({ ...sent, holdUntil: now + 60_000 })]) {
     const after = afterVerdict(parked, { kind: 'full' }, now - 1000, now).job;
     assert.equal(after.status, parked.status);
-    assert.ok(after.sentBack, 'still remembered for the next check');
+    assert.equal(after.sentBack, undefined, 'passed: nothing left to send back');
   }
 });
