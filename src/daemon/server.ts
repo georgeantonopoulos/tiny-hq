@@ -66,6 +66,8 @@ export interface DaemonDeps {
   gags?: () => unknown;
   // Each room's flair, by project folder (src/office/flair.ts).
   flair?: () => unknown;
+  // A prop's page in a room's own folder (src/office/room-page.ts), as text for a sealed frame.
+  roomPage?: (room: string, n: number) => { name: string; html: string } | undefined;
   // The owner's quick links along the bottom of the floor (src/office/quick-links.ts).
   links?: () => unknown;
   // Clicking a quick link whose program isn't running starts it (src/office/quick-links.ts launchLink).
@@ -354,6 +356,13 @@ export function createDaemon(deps: DaemonDeps): Server {
     }
     if (req.method === 'GET' && url.pathname === '/api/flair' && deps.flair) {
       return send(res, 200, deps.flair());
+    }
+    if (req.method === 'GET' && url.pathname === '/api/room-page' && deps.roomPage) {
+      const room = url.searchParams.get('room') ?? '';
+      const n = Number(url.searchParams.get('n'));
+      if (!room || room.length > 500 || !Number.isInteger(n) || n < 0 || n > 20) return send(res, 400, { error: 'room and prop number required' });
+      const page = deps.roomPage(room, n);
+      return page ? send(res, 200, page) : send(res, 404, { error: 'no page for that prop' });
     }
     if (req.method === 'GET' && url.pathname === '/api/gags' && deps.gags) {
       return send(res, 200, deps.gags());

@@ -532,3 +532,12 @@ body.animated .card-status.busy::before { animation: pulse 1s ease-in-out infini
 .desk-dls { display: inline-flex; gap: 6px; margin-left: 10px; vertical-align: middle; }
 .desk-dl { display: inline-block; padding: 3px 10px; border: 1px solid var(--line); border-radius: 999px; color: var(--text); font-size: 12px; font-weight: 700; text-decoration: none; white-space: nowrap; }
 .desk-dl:hover, .desk-dl:focus-visible { background: #ffffff14; outline: none; }
+
+/* A prop's page (web/app/room-page.ts): the room's own game over the floor. */
+.room-page { position: fixed; inset: 0; z-index: 60; display: flex; align-items: center; justify-content: center; background: rgba(10, 8, 20, 0.6); }
+.room-page.hidden { display: none; }
+.room-page-box { display: flex; flex-direction: column; gap: 8px; padding: 10px; border-radius: 14px; background: #3a2a5c; box-shadow: 0 20px 60px rgba(0, 0, 0, 0.5); width: min(96vw, 1000px); height: min(92vh, 800px); }
+.room-page-box header { display: flex; align-items: center; gap: 12px; color: #fff3d6; }
+.room-page-box h2 { margin: 0; flex: 1; font: 800 18px ui-rounded, system-ui, sans-serif; }
+.room-page-close { padding: 9px 16px; border-radius: 10px; border: 0; background: #3ee0d0; color: #1a1230; font: 800 15px ui-rounded, system-ui, sans-serif; cursor: pointer; }
+.room-page-frame { flex: 1; width: 100%; border: 0; border-radius: 8px; background: #fff; }

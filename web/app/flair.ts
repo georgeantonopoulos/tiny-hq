@@ -281,6 +281,7 @@ export interface FlairArt {
   c: Container;
   tick(dt: number, t: number): void;
   walker?: { prop: Prop; at: Rect }; // the room's walking helper: not drawn here, Tiny HQ walks it
+  pages?: { n: number; name: string; at: Rect }[]; // props with a page ("opens"); n is the prop's place in the look's list
 }
 
 export function drawFlair(
@@ -292,6 +293,7 @@ export function drawFlair(
   const c = new PIXI.Container();
   c.eventMode = 'none';
   let walker: FlairArt['walker'];
+  const pages: NonNullable<FlairArt['pages']> = [];
 
   // The wall picture, in place of the poster.
   if (f.mural && room.mural) {
@@ -324,10 +326,12 @@ export function drawFlair(
       sh.ellipse(at.x + at.w / 2, at.y + at.h, at.w * 0.4, 4).fill({ color: 0x000000, alpha: 0.18 });
       c.addChild(sh);
       ticks.push(looper(c, p.frames.map((rows) => paint(rows, p.palette, at.x, at.y, at.w / PROP_SIZE)), p.fps));
+      if (p.opens) pages.push({ n: i, name: p.name, at });
     });
   }
 
-  if (!spot) return ticks.length || walker ? { c, tick: (dt) => ticks.forEach((t) => t(dt)), ...(walker ? { walker } : {}) } : undefined;
+  const extra = { ...(walker ? { walker } : {}), ...(pages.length ? { pages } : {}) };
+  if (!spot) return ticks.length || walker ? { c, tick: (dt) => ticks.forEach((t) => t(dt)), ...extra } : undefined;
   const cx = spot.x + FRAME / 2;
   const cy = spot.y + FRAME / 2;
   const colour = f.ambient ? hex(f.ambient.colour) : 0xffffff;

@@ -167,6 +167,7 @@ export interface OfficeHandlers {
   onTimetable?(): void; // the timetable on the manager's wall was clicked
   onDesk?(): void; // the owner's desk was clicked
   onCoffee?(): void; // the coffee room was clicked: its board
+  onRoomPage?(folder: string, n: number, name: string): void; // a prop with a page was tapped (web/app/room-page.ts)
   onEmpty(): void;
 }
 
@@ -441,6 +442,7 @@ export class Office {
         under.addChild(g, art.c);
         c.addChildAt(under, 0);
         this.flairArt.push(art);
+        for (const pg of art.pages ?? []) this.pageProp(c, room, pg);
         if (art.walker && room.kind === 'project') this.addPet(room, c, art.walker);
       }
     }
@@ -916,6 +918,22 @@ export class Office {
         }, 6000);
       });
     }
+  }
+
+  // A prop with a page: tapping it opens the page from the room's own folder.
+  private pageProp(c: Container, room: Room, pg: { n: number; name: string; at: { x: number; y: number; w: number; h: number } }): void {
+    const folder = room.project?.path;
+    if (!folder) return;
+    const hit = new PIXI.Container();
+    hit.hitArea = new PIXI.Rectangle(pg.at.x, pg.at.y, pg.at.w, pg.at.h);
+    hit.eventMode = 'static';
+    hit.cursor = 'pointer';
+    hit.on('pointertap', (e) => {
+      e.stopPropagation();
+      if (this.gestured) return;
+      this.handlers?.onRoomPage?.(folder, pg.n, pg.name);
+    });
+    c.addChild(hit);
   }
 
   private drawManager(x: number, y: number, palette: { skin: string; hair: string; shirt: string }, handlers: OfficeHandlers): Person {

@@ -50,6 +50,7 @@ import { writeManagerRules } from '../team/manager-rules.ts';
 import { Allowance, meters, plan, usageReader, type Plan } from '../team/budget.ts';
 import { stepsPath } from '../team/autonomy.ts';
 import { addGags, gagsDue, loadGags, saveGags, writeGags } from '../office/gags.ts';
+import { roomPage } from '../office/room-page.ts';
 import { checksLogPath, findingsPath, managerLine, KEEP_ON_MANAGER, logCheck, runCheck, saveFinding } from '../team/checks.ts';
 import { AT_ONCE as FLAIR_AT_ONCE, flairDue, flairEntryAfter, flairMap, loadFlair, projectBrief, saveFlair, withOwnLooks, writeFlair } from '../office/flair.ts';
 import type { Flair } from '../../web/app/flair-kit.ts';
@@ -763,6 +764,7 @@ const server = createDaemon({
   // The usage board at the top of the office: the usage meter's last reading, if there is a meter (no tokens).
   gags: () => ({ gags: loadGags(GAGS).gags }),
   flair: () => withOwnLooks(flairMap(loadFlair(FLAIR)), config.ownLookProjects),
+  roomPage: (room, n) => roomPage(withOwnLooks(flairMap(loadFlair(FLAIR)), config.ownLookProjects), room, n),
   links: () => ({ links: linksForPage(join(DATA_DIR, 'links.json'), join(DATA_DIR, 'link-icons')) }),
   launchLink: async (name) => {
     const r = await launchLink(join(DATA_DIR, 'links.json'), join(DATA_DIR, 'link-logs'), name);

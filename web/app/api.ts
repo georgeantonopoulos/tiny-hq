@@ -46,6 +46,18 @@ export class Api {
     }
   }
 
+  // A prop's page from a room's own folder, as text for a sealed frame (web/app/room-page.ts).
+  async roomPage(folder: string, n: number): Promise<{ name: string; html: string } | undefined> {
+    try {
+      const r = await fetch(`/api/room-page?room=${encodeURIComponent(folder)}&n=${n}`, { headers: this.headers() });
+      if (!r.ok) return undefined;
+      const j = (await r.json()) as { name?: unknown; html?: unknown };
+      return typeof j.html === 'string' ? { name: typeof j.name === 'string' ? j.name : '', html: j.html } : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
   // Finder opens at a path the owner clicked; false when it's gone or outside their folders.
   async reveal(path: string): Promise<boolean> {
     try {

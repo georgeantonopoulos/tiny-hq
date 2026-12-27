@@ -6,6 +6,7 @@ import { Office, ago } from './office.ts';
 import { TerminalPanel } from './terminal.ts';
 import { Board } from './board.ts';
 import { Timetable } from './timetable.ts';
+import { RoomPage } from './room-page.ts';
 import { Desk } from './desk.ts';
 import { renderUsage, wireMic } from './topbar.ts';
 import { startHappenings, type Gag } from './whimsy.ts';
@@ -236,6 +237,10 @@ async function start(): Promise<void> {
       card.classList.add('hidden');
       void timetable.show();
     },
+    onRoomPage: (folder: string, n: number, name: string) => {
+      card.classList.add('hidden');
+      void roomPage.open(folder, n, name);
+    },
     onDesk: () => {
       card.classList.add('hidden');
       void desk.show();
@@ -272,6 +277,7 @@ async function start(): Promise<void> {
     return 'error' in r ? r.error : null;
   };
   const timetable = new Timetable(api);
+  const roomPage = new RoomPage((folder, n) => api.roomPage(folder, n));
   const desk = new Desk(api);
   desk.onRead = () => void pollOnce().catch(() => undefined);
 
