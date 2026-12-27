@@ -2463,7 +2463,7 @@ async function runaways(): Promise<void> {
     // Your manager reads every room's reports, so its chat names every app: it never owns one by mention.
     const texts = sessions.filter((x) => !worksIn(x.realCwd, MANAGER_DIR)).map((x) => ({ s: x, ...transcriptTail(x.sessionId!, x.cwd) }));
     for (const h of early) {
-      const owner = ownerByParent(h.proc.pid, parentOf, sessions) ?? ownerByMention(searchWord(h.proc.command), texts, now);
+      const owner = ownerByParent(h.proc.pid, parentOf, sessions) ?? ownerByMention(searchWord(h.proc.command), texts, now, now - h.proc.ageSec * 1000);
       if (!owner) {
         console.log(`runaway: no room owns ${nameOf(h.proc.command)} (pid ${h.proc.pid})`);
         asked.add(h.proc.pid);

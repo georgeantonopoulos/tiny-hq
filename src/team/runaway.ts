@@ -177,10 +177,14 @@ export function ownerByParent<T extends { pid?: number }>(pid: number, parents: 
 }
 
 // An app opened with `open` hangs off launchd, not the session: the session that last ran a shell command
-// that starts it (within MENTION_MS) owns it. Only a command that starts it counts: one that merely names it
+// that starts it (within MENTION_MS), just before the process began, owns it: a copy you opened later is
+// yours. Only a command that starts it counts: one that merely names it
 // (pgrep, grep, ls, kill) or chat about it must never get a room told to quit a program you opened yourself.
 const COMMON = new Set(['node', 'python', 'python3', 'java', 'ruby', 'bash', 'deno', 'cargo', 'swift', 'claude', 'codex', 'rustc', 'clang', 'docker', 'ffmpeg', 'make']);
 export const MENTION_MS = 24 * 60 * 60_000;
+// The process must begin this soon after the command: a build can run first in the same line.
+export const LAUNCH_MS = 10 * 60_000;
+const CLOCK_MS = 60_000; // transcript and ps clocks differ a little
 
 // The shell commands a transcript tail holds, unescaped.
 // Each command with when it ran: its line's timestamp, else when the transcript last changed.
@@ -250,10 +254,10 @@ export function startsProgram(command: string, word: string): boolean {
   });
 }
 
-export function ownerByMention<T>(word: string, sessions: { s: T; text: string; at: number }[], now: number): T | undefined {
+export function ownerByMention<T>(word: string, sessions: { s: T; text: string; at: number }[], now: number, procStart: number): T | undefined {
   if (word.length < 4 || COMMON.has(word.toLowerCase())) return undefined; // too common to say who
   return sessions
-    .map((x) => ({ s: x.s, started: Math.max(...commandsIn(x.text, x.at).filter((c) => startsProgram(c.command, word)).map((c) => c.at)) }))
+    .map((x) => ({ s: x.s, started: Math.max(...commandsIn(x.text, x.at).filter((c) => procStart >= c.at - CLOCK_MS && procStart <= c.at + LAUNCH_MS && startsProgram(c.command, word)).map((c) => c.at)) }))
     .filter((x) => now - x.started <= MENTION_MS)
     .sort((a, b) => b.started - a.started)[0]?.s;
 }

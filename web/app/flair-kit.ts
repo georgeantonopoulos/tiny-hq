@@ -266,7 +266,7 @@ export function validFlair(x: unknown): Flair | undefined {
 
 /**
  * The order props take their spots in. In a full room the last ones are left out, so the walking
- * helper goes first, then props that open a page (a game a child taps), then the rest as listed.
+ * helper goes first, then props that open a page (a game, say), then the rest as listed.
  * A walker is never tappable, so a walker's page doesn't count.
  */
 export function propOrder(props: Pick<Prop, 'walks' | 'opens'>[]): number[] {

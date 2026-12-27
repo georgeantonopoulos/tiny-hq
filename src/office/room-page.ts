@@ -62,7 +62,7 @@ set:function(t,k,v){if(k in t)return false;t.setItem(k,v);return true},deletePro
 has:function(t,k){return k in t||Object.prototype.hasOwnProperty.call(d,k)},ownKeys:function(){return Object.keys(d)},
 getOwnPropertyDescriptor:function(t,k){return Object.prototype.hasOwnProperty.call(d,k)?{value:d[k],enumerable:true,configurable:true,writable:true}:undefined}});
 try{Object.defineProperty(window,'localStorage',{value:p,configurable:true})}catch(e){}})();</script>`;
-  const head = /<head[^>]*>/i.exec(html);
+  const head = /<head(?=[\s/>])[^>]*>/i.exec(html);
   if (head) return html.slice(0, head.index + head[0].length) + shim + html.slice(head.index + head[0].length);
   const doc = /<!doctype[^>]*>/i.exec(html);
   return doc ? html.slice(0, doc.index + doc[0].length) + shim + html.slice(doc.index + doc[0].length) : shim + html;

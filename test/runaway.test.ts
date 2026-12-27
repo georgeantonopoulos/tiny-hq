@@ -83,8 +83,9 @@ test('owner: an app opened with `open` belongs to the session that last started 
     { s: 'part', text: '{"command":"open -a PlayBoxX"}', at: now - 60_000 },
   ];
   assert.equal(searchWord('/Applications/PlayBox.app/Contents/MacOS/PlayBox --x'), 'PlayBox');
-  assert.equal(ownerByMention('PlayBox', rooms, now), 'emulator');
-  assert.equal(ownerByMention('node', [{ s: 'a', text: '{"command":"node x"}', at: now }], now), undefined, 'common names say nothing');
+  assert.equal(ownerByMention('PlayBox', rooms, now, now - 3600_000), 'emulator');
+  assert.equal(ownerByMention('PlayBox', rooms, now, now - 20 * 60_000), undefined, 'a copy you opened long after is yours');
+  assert.equal(ownerByMention('node', [{ s: 'a', text: '{"command":"node x"}', at: now }], now, now), undefined, 'common names say nothing');
   const main = readSrc(new URL('../src/daemon/main.ts', import.meta.url), 'utf8');
   assert.match(main, /filter\(\(x\) => !worksIn\(x\.realCwd, MANAGER_DIR\)\)\.map\(\(x\) => \(\{ s: x, \.\.\.transcriptTail/, 'your manager never owns an app by mention');
 });
@@ -103,7 +104,7 @@ test('owner: the room is asked after 20 minutes, the line tells it to quit unles
 
 test('owner: only a command that starts the program counts, not one that looks for it or ends it', () => {
   const now = 10 * 3600_000;
-  const ran = (command: string) => ownerByMention('PlayBox', [{ s: 'room', text: JSON.stringify({ command }), at: now }], now);
+  const ran = (command: string) => ownerByMention('PlayBox', [{ s: 'room', text: JSON.stringify({ command }), at: now }], now, now);
   for (const c of ['open -a PlayBox', 'open -na PlayBox --args -x', 'open build/PlayBox.app', 'open -a "PlayBox"', 'cd app && ./out/PlayBox --demo', 'nohup PlayBox &', '/Applications/PlayBox.app/Contents/MacOS/PlayBox']) {
     assert.equal(ran(c), 'room', c);
   }
@@ -148,6 +149,6 @@ test('owner: the latest launch wins, not the room that was busy last', () => {
     { s: 'earlier', text: [line(5, 'open -a PlayBox'), line(0, 'ls')].join('\n'), at: now },
     { s: 'latest', text: line(1, 'open -a PlayBox'), at: now - 3600_000 },
   ];
-  assert.equal(ownerByMention('PlayBox', rooms, now), 'latest');
-  assert.equal(ownerByMention('PlayBox', rooms.slice(0, 1), now), undefined, 'a launch over a day old says nothing');
+  assert.equal(ownerByMention('PlayBox', rooms, now, now - 3600_000), 'latest');
+  assert.equal(ownerByMention('PlayBox', rooms.slice(0, 1), now, now - 48 * 3600_000), undefined, 'a launch over a day old says nothing');
 });

@@ -54,7 +54,7 @@ test('a link out of the room is refused', () => {
 test('saved data goes in front of the page scripts and only string maps come back', () => {
   const html = withStorage('<!doctype html><html><head><title>x</title></head><body><script>1</script></body></html>');
   assert.ok(html.indexOf('location.hash') < html.indexOf('<title>'));
-  assert.deepEqual(acceptSaved({ roomPageSave: { zbCr: '7' } }), { zbCr: '7' });
+  assert.deepEqual(acceptSaved({ roomPageSave: { best: '7' } }), { best: '7' });
   assert.equal(acceptSaved({ roomPageSave: { a: 1 } }), undefined);
   assert.equal(acceptSaved({ roomPageSave: { a: 'x'.repeat(70_000) } }), undefined);
   assert.deepEqual(loadSaved({ getItem: () => '{"a":"1","b":2}' }, 'k'), { a: '1' });
@@ -123,4 +123,9 @@ test('two quick opens mount one page, and Close cancels one still loading', asyn
     if (was) Object.defineProperty(g, 'localStorage', was);
     else delete g.localStorage;
   }
+});
+
+test('a page with a <header> and no <head> still gets storage before its scripts', () => {
+  const out = withStorage('<!doctype html><script>localStorage.x</script><header>Hi</header>');
+  assert.ok(out.indexOf('Object.defineProperty(window') < out.indexOf('localStorage.x'));
 });
