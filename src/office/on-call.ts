@@ -32,8 +32,9 @@ export function isOnCall(folder: string | undefined, onCall: readonly string[]):
   });
 }
 
-/** Who a typed line comes from: the owner (their click, mic or typing), the nudge for a job the owner gave, or the office by itself. */
-export type Sender = 'owner' | 'job' | 'office';
+/** Who a typed line comes from: the owner (their click, mic or typing), the nudge for a job the owner gave, or Tiny HQ by itself.
+ * 'hot': the room started a program that is running the Mac hot; it reaches every room. */
+export type Sender = 'owner' | 'job' | 'hot' | 'office';
 
 /** May the office type this line into a session working in `folder`? */
 export const mayReach = (folder: string | undefined, from: Sender, onCall: readonly string[]): boolean => from !== 'office' || !isOnCall(folder, onCall);

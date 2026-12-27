@@ -28,6 +28,7 @@ export interface Sample { at: number; cpuSec: number }
 export interface RunawayState {
   sims: Record<string, number>; // booted simulator udid -> when the office first saw it booted
   told: number[]; // pids already reported
+  asked: number[]; // pids whose room was already asked
 }
 
 export const statePath = (dataDir: string) => join(dataDir, 'runaway.json');
@@ -35,9 +36,9 @@ export const statePath = (dataDir: string) => join(dataDir, 'runaway.json');
 export function loadState(dataDir: string): RunawayState {
   try {
     const s = JSON.parse(readFileSync(statePath(dataDir), 'utf8')) as Partial<RunawayState>;
-    return { sims: s.sims ?? {}, told: s.told ?? [] };
+    return { sims: s.sims ?? {}, told: s.told ?? [], asked: s.asked ?? [] };
   } catch {
-    return { sims: {}, told: [] };
+    return { sims: {}, told: [], asked: [] };
   }
 }
 
@@ -81,7 +82,7 @@ export function nameOf(command: string): string {
 // Programs that averaged at least HOG_SHARE of a core over a full window, not yet reported.
 // `samples` keeps each pid's oldest sample still inside the window plus the newest, so the average
 // covers a whole window; a pid that went away is forgotten.
-export function findHogs(procs: Proc[], samples: Map<number, Sample[]>, told: Set<number>, now: number): { proc: Proc; share: number }[] {
+export function findHogs(procs: Proc[], samples: Map<number, Sample[]>, told: Set<number>, now: number, window = HOG_WINDOW_MS): { proc: Proc; share: number }[] {
   const hogs: { proc: Proc; share: number }[] = [];
   const alive = new Set<number>();
   for (const p of procs) {
@@ -90,11 +91,11 @@ export function findHogs(procs: Proc[], samples: Map<number, Sample[]>, told: Se
     const list = samples.get(p.pid) ?? [];
     if (list.length && list[list.length - 1]!.cpuSec > p.cpuSec) list.length = 0; // pid reused
     list.push({ at: now, cpuSec: p.cpuSec });
-    while (list.length > 2 && now - list[1]!.at >= HOG_WINDOW_MS) list.shift();
+    while (list.length > 2 && now - list[1]!.at >= window) list.shift();
     samples.set(p.pid, list);
     const first = list[0]!;
     const span = (now - first.at) / 1000;
-    if (span * 1000 < HOG_WINDOW_MS || told.has(p.pid)) continue;
+    if (span * 1000 < window || told.has(p.pid)) continue;
     const share = (p.cpuSec - first.cpuSec) / span;
     if (share >= HOG_SHARE) hogs.push({ proc: p, share });
   }
@@ -154,3 +155,56 @@ export async function stopSim(udid: string): Promise<boolean> {
 
 export const hogLine = (h: { proc: Proc; share: number }) =>
   `${nameOf(h.proc.command)} (pid ${h.proc.pid}) has used ${Math.round(h.share * 100)}% of a CPU core for the last hour and has been running ${Math.round(h.proc.ageSec / 3600)} h`;
+
+// --- whose is it. The room that started a hot program is
+// asked after ASK_WINDOW_MS, and told to quit it unless it still needs it; the owner's button stays the
+// backstop at HOG_WINDOW_MS.
+export const ASK_WINDOW_MS = 20 * 60_000;
+
+export interface Owner { pid: number; sessionId?: string; cwd: string }
+
+// A program a session started is a child (or grandchild) of the session's own process.
+// A session's own process is never its own hog (review of 60a4035: a busy session would be told to kill itself).
+export function ownerByParent<T extends { pid?: number }>(pid: number, parents: Map<number, number>, sessions: T[]): T | undefined {
+  if (sessions.some((x) => x.pid === pid)) return undefined;
+  const seen = new Set<number>([pid]);
+  for (let p = parents.get(pid) ?? 0; p > 1 && !seen.has(p); p = parents.get(p) ?? 0) {
+    seen.add(p);
+    const s = sessions.find((x) => x.pid === p);
+    if (s) return s;
+  }
+  return undefined;
+}
+
+// An app opened with `open` hangs off launchd, not the session: the session that last ran a shell command
+// naming it (as a whole word, within MENTION_MS) owns it. Only commands count, not chat: a session that only
+// talked about the app, or your manager reading reports, did not start it.
+const COMMON = new Set(['node', 'python', 'python3', 'java', 'ruby', 'bash', 'deno', 'cargo', 'swift', 'claude', 'codex', 'rustc', 'clang', 'docker', 'ffmpeg', 'make']);
+export const MENTION_MS = 24 * 60 * 60_000;
+export function ownerByMention<T>(word: string, sessions: { s: T; text: string; at: number }[], now: number): T | undefined {
+  if (word.length < 4 || COMMON.has(word.toLowerCase())) return undefined; // too common to say who
+  const esc = word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const ran = new RegExp(`"command":"[^"]*\\b${esc}\\b`, 'i');
+  return sessions
+    .filter((x) => now - x.at <= MENTION_MS && ran.test(x.text))
+    .sort((a, b) => b.at - a.at)[0]?.s;
+}
+
+// The word a transcript would use for the program: the app's name, else the file name.
+export const searchWord = (command: string): string => nameOf(command).split(' (')[0]!;
+
+export async function parents(): Promise<Map<number, number>> {
+  const m = new Map<number, number>();
+  try {
+    for (const line of (await out('ps', ['-Ao', 'pid=,ppid='], 20_000)).split('\n')) {
+      const [a, b] = line.trim().split(/\s+/).map(Number);
+      if (a && b !== undefined) m.set(a, b);
+    }
+  } catch {
+    // ps failed: no parents known
+  }
+  return m;
+}
+
+export const roomHotLine = (h: { proc: Proc; share: number }) =>
+  `[Tiny HQ: the Mac is running hot] ${nameOf(h.proc.command)} (pid ${h.proc.pid}), which this room started, has used ${Math.round(h.share * 100)}% of a CPU core for the last ${Math.round(ASK_WINDOW_MS / 60_000)} minutes. If you don't need it right now, quit it now (close the app, or kill ${h.proc.pid}) and say so in one line. If you do still need it, say in one line what for and when you'll quit it. Never leave a heavy program running after your test.`;

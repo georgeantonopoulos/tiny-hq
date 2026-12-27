@@ -58,3 +58,45 @@ test('names read as the owner would say them', () => {
   for (const c of ['node server.js', 'npm run dev', 'claude', 'python3 x.py', '/usr/bin/python3 x.py', '/usr/local/bin/node', '/Applications/Foo.app/x'])
     assert.ok(!isSystem(c), c);
 });
+
+// The room that started a hot program is asked first.
+import { ASK_WINDOW_MS, ownerByMention, ownerByParent, roomHotLine, searchWord } from '../src/team/runaway.ts';
+import { mayReach } from '../src/office/on-call.ts';
+import { readFileSync as readSrc } from 'node:fs';
+
+test('owner: a program started by a session belongs to that session, through any number of parents', () => {
+  const parents = new Map([[500, 400], [400, 300], [300, 1], [900, 1]]);
+  const sessions = [{ pid: 300, name: 'cody' }, { pid: 77, name: 'other' }];
+  assert.equal(ownerByParent(500, parents, sessions)?.name, 'cody');
+  assert.equal(ownerByParent(900, parents, sessions), undefined, 'launchd child: no parent owner');
+  assert.equal(ownerByParent(5, new Map([[5, 6], [6, 5]]), sessions), undefined, 'a loop ends');
+  assert.equal(ownerByParent(300, parents, sessions), undefined, 'a hot session is never told to stop itself');
+});
+
+test('owner: an app opened with `open` belongs to the session that last named it, within a day', () => {
+  const now = 10 * 3600_000;
+  const rooms = [
+    { s: 'emulator', text: '{"name":"Bash","input":{"command":"open -a PlayBox --args x"}}', at: now - 3600_000 },
+    { s: 'talker', text: 'PlayBox is heavy, I will not run it', at: now - 60_000 },
+    { s: 'compiler', text: '{"command":"cargo build"}', at: now - 60_000 },
+    { s: 'old', text: '{"command":"open -a PlayBox"}', at: now - 30 * 3600_000 },
+    { s: 'part', text: '{"command":"open -a PlayBoxX"}', at: now - 60_000 },
+  ];
+  assert.equal(searchWord('/Applications/PlayBox.app/Contents/MacOS/PlayBox --x'), 'PlayBox');
+  assert.equal(ownerByMention('PlayBox', rooms, now), 'emulator');
+  assert.equal(ownerByMention('node', [{ s: 'a', text: '{"command":"node x"}', at: now }], now), undefined, 'common names say nothing');
+  const main = readSrc(new URL('../src/daemon/main.ts', import.meta.url), 'utf8');
+  assert.match(main, /filter\(\(x\) => !worksIn\(x\.realCwd, MANAGER_DIR\)\)\.map\(\(x\) => \(\{ s: x, \.\.\.transcriptTail/, 'your manager never owns an app by mention');
+});
+
+test('owner: the room is asked after 20 minutes, the line tells it to quit unless needed, and it reaches every room', () => {
+  assert.ok(ASK_WINDOW_MS <= 20 * 60_000);
+  const line = roomHotLine({ proc: { pid: 29368, cpuSec: 0, ageSec: 0, command: '/Applications/PlayBox.app/Contents/MacOS/PlayBox' }, share: 0.82 });
+  assert.match(line, /PlayBox \(pid 29368\)/);
+  assert.match(line, /quit it now/);
+  assert.equal(mayReach('/Users/x/Dev/Game Lab_Mods', 'hot', ['/Users/x/Dev/Game Lab_Mods']), true);
+  const main = readSrc(new URL('../src/daemon/main.ts', import.meta.url), 'utf8');
+  const fn = main.slice(main.indexOf('async function runaways'), main.indexOf('// The phone door'));
+  assert.match(fn, /findHogs\(procs, askSamples, asked, now, ASK_WINDOW_MS\)/);
+  assert.match(fn, /typeInto\(owner, roomHotLine\(h\)[^\n]*'hot'\)/);
+});

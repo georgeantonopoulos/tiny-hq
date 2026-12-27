@@ -57,7 +57,7 @@ if (cmd === 'list') {
     const r = fileReport(DATA_DIR, title!, md, from, undefined, undefined, folder, html, update);
     const where = r.path ? `in "${r.path.slice(0, r.path.lastIndexOf('/'))}"` : `(kept in the office until the synced folder is back; it goes in "${folder || folderFor(r.title, r.from)}")`;
     const why = await officeOpens(r.id);
-    if (why) fail(`NOT CONFIRMED ON THE OWNER'S DESK: "${r.title}" (${r.id}) was filed ${where}, but the office couldn't open it: ${why}. Don't tell the owner it's there; tell the manager this line.`);
+    if (why) fail(`NOT CONFIRMED ON THE OWNER'S DESK: "${r.title}" (${r.id}) was filed ${where}, but Tiny HQ couldn't open it: ${why}. Don't tell the owner it's there; tell your manager this line.`);
     if (r.replaced) console.log(`Updated in place: it replaced your earlier report on the same topic (${r.id}), so the owner has one page, not two.`);
     console.log(`On the owner's desk: "${r.title}" (${r.id}) ${where}. They'll see it marked unread on the floor; tell them in one line that it's there.`);
   } catch (err) {

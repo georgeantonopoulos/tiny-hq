@@ -58,7 +58,7 @@ import { copyFlatReports, fileReport, listDesk, shortRoot, openReport, renderMar
 import { webBuild } from './web.ts';
 import { addEntry, loadEntries, eveningPath, expiredAsks, expiredLine, fileEvening, restJobs } from '../team/evening.ts';
 import { approvalsPath, grantPass } from '../team/posts.ts';
-import { bootedSims, EVERY_MS as RUNAWAY_EVERY, OWNER_APPS, findHogs, frontApp, OWNER_USING_MS, hogLine, loadState as loadRunaway, processes, saveState as saveRunaway, simsToStop, stopSim, type Sample } from '../team/runaway.ts';
+import { ASK_WINDOW_MS, bootedSims, EVERY_MS as RUNAWAY_EVERY, OWNER_APPS, findHogs, frontApp, OWNER_USING_MS, hogLine, loadState as loadRunaway, nameOf, ownerByMention, ownerByParent, parents as procParents, processes, roomHotLine, saveState as saveRunaway, searchWord, simsToStop, stopSim, type Sample } from '../team/runaway.ts';
 import { applyPosts, boardPath, minRooms, onBoard, loadCoffee, removeTip, saveCoffee, startupPath, takePosts, withoutRooms } from '../team/coffee.ts';
 import { reveal } from './reveal.ts';
 import { eveningGithubLine, foldIn, loadGhState, lookAtGithub, lookAtInbox, prReposIn, renderGithub, roomFor, roomGithubLine, saveGhState, writeOttoReport, type Gh, type GhItem, type GhState } from '../team/github.ts';
@@ -1095,10 +1095,11 @@ async function tellManager(line: string, onTry: () => void = () => undefined): P
 // `owner`: the owner asked for it (their click), so go ahead even while they're watching,
 // and wait a few seconds for a fresh screen to come up.
 const typing = new Map<string, Promise<unknown>>(); // session id -> the line being typed into it now
-// `job`: the nudge for a job the owner gave this room (on-call rooms take only that, and the owner's own lines).
-async function typeInto(s: { id: string; sessionId?: string; cwd: string }, line: string, keep: boolean, onTry: () => void = () => undefined, owner = false, job = false): Promise<boolean | 'later'> {
+// `job`: the nudge for a job the owner gave this room (on-call rooms take only that, and the owner's own lines);
+// 'hot': the room started a program that is running the Mac hot.
+async function typeInto(s: { id: string; sessionId?: string; cwd: string }, line: string, keep: boolean, onTry: () => void = () => undefined, owner = false, job: boolean | 'hot' = false): Promise<boolean | 'later'> {
   // An on-call room works only when asked: nothing the office sends by itself reaches it (src/office/on-call.ts).
-  if (!mayReach(s.cwd, owner ? 'owner' : job ? 'job' : 'office', config.onCallProjects)) {
+  if (!mayReach(s.cwd, owner ? 'owner' : job === 'hot' ? 'hot' : job ? 'job' : 'office', config.onCallProjects)) {
     console.log(`on call: not typed into ${s.cwd} (${s.id}): ${line.slice(0, 80)}`);
     return false;
   }
@@ -2293,6 +2294,26 @@ const realOr = (p: string) => {
 // any other program burning most of a core for an hour is reported to the manager once.
 let runawayAt = 0;
 const cpuSamples = new Map<number, Sample[]>();
+const askSamples = new Map<number, Sample[]>(); // the 20-minute window for asking the owning room
+// The last part of a session's transcript (what it ran lately), and when it last changed.
+function transcriptTail(sessionId: string, cwd: string): { text: string; at: number } {
+  const file = transcriptFile(sessionId, cwd);
+  if (!file) return { text: '', at: 0 };
+  try {
+    const { size, mtimeMs } = statSync(file);
+    const fd = openSync(file, 'r');
+    try {
+      const len = Math.min(size, 400_000);
+      const buf = Buffer.alloc(len);
+      readSync(fd, buf, 0, len, size - len);
+      return { text: buf.toString('utf8'), at: mtimeMs };
+    } finally {
+      closeSync(fd);
+    }
+  } catch {
+    return { text: '', at: 0 };
+  }
+}
 async function runaways(): Promise<void> {
   if (process.platform !== 'darwin') return; // simctl, lsappinfo and the system folders are macOS's
   const now = Date.now();
@@ -2318,12 +2339,38 @@ async function runaways(): Promise<void> {
   const told = new Set(state.told);
   const procs = await processes();
   if (!procs.length) return saveRunaway(DATA_DIR, state); // ps failed: keep the samples and who was told
+  // The room that started a hot program is asked after 20 minutes whether it still needs it.
+  // Through typeInto as 'hot', which reaches on-call rooms too.
+  const asked = new Set(state.asked);
+  const early = findHogs(procs, askSamples, asked, now, ASK_WINDOW_MS);
+  if (early.length) try {
+    const sessions = (await allSessions()).filter((x) => worksAlive(x.pid ?? 0) && x.sessionId);
+    const parentOf = await procParents();
+    // Your manager reads every room's reports, so its chat names every app: it never owns one by mention.
+    const texts = sessions.filter((x) => !worksIn(x.realCwd, MANAGER_DIR)).map((x) => ({ s: x, ...transcriptTail(x.sessionId!, x.cwd) }));
+    for (const h of early) {
+      const owner = ownerByParent(h.proc.pid, parentOf, sessions) ?? ownerByMention(searchWord(h.proc.command), texts, now);
+      if (!owner) {
+        console.log(`runaway: no room owns ${nameOf(h.proc.command)} (pid ${h.proc.pid})`);
+        asked.add(h.proc.pid);
+        continue;
+      }
+      const ok = await typeInto(owner, roomHotLine(h), staysAttached(owner), () => undefined, false, 'hot').catch(() => false as const);
+      console.log(`runaway: asked ${owner.name ?? owner.id} about ${nameOf(h.proc.command)} (pid ${h.proc.pid}): ${ok}`);
+      if (ok === 'later') continue; // its screen isn't up: next tick
+      asked.add(h.proc.pid);
+      addEntry(EVENING, { kind: 'note', folder: MANAGER_DIR, text: `${nameOf(h.proc.command)} ran the Mac hot (${Math.round(h.share * 100)}% of a core for ${Math.round(ASK_WINDOW_MS / 60_000)} minutes); Tiny HQ asked ${roomName(owner.realCwd)}, which started it, to quit it unless it still needs it${ok === true ? '' : ' (the line did not land)'}.` });
+    }
+  } catch (err) {
+    console.error('runaway: asking the owning room failed:', err); // the hour button below still runs
+  }
   for (const h of findHogs(procs, cpuSamples, told, now)) {
     const ok = await tellManager(`[Tiny HQ: a program is running the Mac hot] ${hogLine(h)}. Find which room or app it belongs to and put "Stop it?" to the owner on a button; Tiny HQ doesn't stop it itself.`);
     if (ok !== 'later') told.add(h.proc.pid); // typed (even unconfirmed): don't type it again every 5 minutes
   }
   const alive = new Set(procs.map((p) => p.pid));
   state.told = [...told].filter((pid) => alive.has(pid)); // forget pids that are gone (kept across office restarts)
+  state.asked = [...asked].filter((pid) => alive.has(pid));
   saveRunaway(DATA_DIR, state);
 }
 
