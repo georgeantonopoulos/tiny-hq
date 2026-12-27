@@ -11,17 +11,18 @@
 
 A little office for your Claude Code projects.
 
-<p align="center"><img src="docs/office.png" alt="The Tiny HQ floor: the manager's office, your desk, the coffee room and a room for each project, each with a pixel-art Claude at its desk" width="90%"></p>
+<p align="center"><img src="docs/office.png" alt="The Tiny HQ floor: a room for your manager, your desk and a room for each project, each with a pixel-art Claude at its desk, one room lit because it is waiting for an answer" width="90%"></p>
 
 Every busy project gets a room, and each room is that project's own Claude Code session. A manager (also Claude, with a name and style you pick) hands out work, keeps a whiteboard, and makes sure jobs get finished. When a session needs you, a question mark appears over its head: tap it and answer with a button instead of digging through chats.
 
-<p align="center"><a href="../../releases/download/v0.3.0/tiny-hq-tour.mp4"><img src="docs/tour-preview.gif" alt="A tour of Tiny HQ: question buttons over the rooms" width="80%"></a><br><a href="../../releases/download/v0.3.0/tiny-hq-tour.mp4"><b>Watch the 90-second tour</b></a></p>
+<p align="center"><a href="../../releases/download/v0.3.0/tiny-hq-tour.mp4"><img src="docs/tour-preview.gif" alt="A tour of Tiny HQ: question buttons over the rooms" width="80%"></a><br><a href="../../releases/download/v0.3.0/tiny-hq-tour.mp4"><b>Watch the 90-second tour</b></a><br><sub>Recorded with 0.3.0; the floor has changed a bit since.</sub></p>
 
 It runs on your Mac, on your own Claude Code plan. There is no server of ours, no account and no API key.
 
 ## What you get
 
 - **A room per project,** found from your Claude Code history and your project folders. Bigger rooms for busier projects. A room keeps its spot until you send it to the archive cupboard; new projects only take free spots.
+- **See who needs you at a glance.** Rooms are lit by what is happening in them: dim when nobody is in, warmly lit while someone works, framed in colour when one needs you. The top bar lists who is waiting.
 - **A manager** who hands work to the right room, writes a brief for every job, nudges rooms that go quiet, and reports back in a speech bubble.
 - **Jobs that get finished.** Each job has a "done when" line and can carry a checklist; Tiny HQ keeps it moving until it's true, holds it when it's waiting on someone else, and stops nudging (and tells your manager) when two nudges in a row changed nothing.
 - **Handed in, then checked.** The whiteboard shows a room's hand-in apart from the check's verdict: passed, something missing (with what), needs review, or a recheck when the job changed after the check began. A task your manager proposes for a room also shows on that room's card, with its own Go and Not now.
@@ -30,7 +31,7 @@ It runs on your Mac, on your own Claude Code plan. There is no server of ours, n
 - **Your desk,** where reports wait as readable pages. A room can't close or hand in a job without filing a short report there first (what's done, what was dropped, each with why), and any report downloads as Markdown or PDF on the device you're on (the PDF needs Google Chrome on the Mac running Tiny HQ). Each room also keeps one running report: a short dated update with screenshots goes on top after each feature or fix, and a picture opens full size on a click.
 - **Room goals.** Give a room a goal on the whiteboard; your manager proposes tasks for it, and each starts only when you click Go. Goals never spend usage on their own.
 - **A terminal for every room** in the page, so you can step into any session. Copying gives exactly what you selected, and a strip down the right edge scrolls long chats.
-- **A floor with some life in it:** rooms get their own look from their project, a small helper walks between rooms, idle people play table tennis, and quick links sit in a dock at the bottom. Room looks spend a few tokens, so they come with the happenings extra; the rest costs none.
+- **A floor with some life in it:** rooms get their own look from their project, a prop in a room can open a small page of its own (an egg timer, say), a small helper walks between rooms, idle people play table tennis, and quick links sit as app-style tiles in a dock at the bottom. Room looks spend a few tokens, so they come with the happenings extra; the rest costs none.
 - **Your 5-hour allowance doesn't run dry.** With a usage meter set up, Tiny HQ paces working rooms when your Claude 5-hour window is on course to run out, pausing a few and starting them again after it resets (`manager/guard` shows what it read and who is paused). For the week, `manager/guard week <percent> <until> <rooms>` keeps only the rooms you name working past that share.
 - **A sign-in reminder** two days before Claude Code's login runs out, so sessions don't all stop at once.
 - **Nothing runs the Mac hot unnoticed.** A simulator left booted for 3 hours is shut down (never while you're using it), test servers a finished session left running are stopped after an hour idle, and any other program using most of a CPU core for an hour is put to you on a button; Tiny HQ never stops those itself.
