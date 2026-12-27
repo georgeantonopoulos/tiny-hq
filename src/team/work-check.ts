@@ -91,6 +91,9 @@ export interface RoomNow {
 }
 
 /** Is it time to check this job? */
+/** Finished work a hold is keeping from its check: its first day must not run out meanwhile. */
+export const holdsCheck = (job: Job, now: number): boolean => job.status === 'done' && !job.checkHeld && now - job.updatedAt < DONE_RECENT_MS;
+
 export function due(job: Job, room: RoomNow | undefined, now: number, closedByOwner: Set<string>): boolean {
   if (!room || job.status === 'waiting' || job.status === 'proposed' || closedByOwner.has(job.id)) return false;
   // The round cap holds until the job moves on: the owner's new words, or the room marking it ready again.
@@ -126,7 +129,7 @@ export function due(job: Job, room: RoomNow | undefined, now: number, closedByOw
     if (job.status === 'done' && job.auto && !worked && !newWords && !retry) return false;
     // A ready job waits for its check however long that takes; a done one is checked in its first day.
     if (retry || (job.status === 'ready' && unread)) return true;
-    return now - job.updatedAt < DONE_RECENT_MS && moved;
+    return (!!job.checkHeld || now - job.updatedAt < DONE_RECENT_MS) && moved;
   }
   return worked || retry;
 }

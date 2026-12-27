@@ -32,7 +32,7 @@ import { ackTold, acksPath, addAck, checkAcks, loadOfficeTyped, noteOfficeTyped,
 import { afterTry as outboxAfterTry, asTyped as outboxLine, enqueue as outboxAdd, loadOutbox, saveOutbox } from '../team/manager-outbox.ts';
 import { routeOf, type Mail } from '../team/manager-mail.ts';
 import { addSaid, loadWords, readFrom, saveWords, scan, wordsPath, type Said } from '../team/owner-words.ts';
-import { afterVerdict as workAfter, behindNote, boardCheck, loadFindings as loadWorkFindings, due as workDue, fileWords, findingsPath as workFindingsPath, idleAuto, readDoneMeans, runWorkCheck, saveFinding as saveWorkFinding, type RoomNow as WorkRoomNow, type Then as WorkThen, type Verdict as WorkVerdict } from '../team/work-check.ts';
+import { holdsCheck, afterVerdict as workAfter, behindNote, boardCheck, loadFindings as loadWorkFindings, due as workDue, fileWords, findingsPath as workFindingsPath, idleAuto, readDoneMeans, runWorkCheck, saveFinding as saveWorkFinding, type RoomNow as WorkRoomNow, type Then as WorkThen, type Verdict as WorkVerdict } from '../team/work-check.ts';
 import { blindLine, blindNear, cap as fiveHourCap, loadDrill, loadGuard, MAX_TRIES, mayResume, NO_JOB, NO_RANK, overCap, readEvery, resumeLine, saveGuard, STOP_KEYS, withReading, type GuardState } from '../team/five-hour.ts';
 import { authStatus, due as signinDue, loadState as loadSignin, saveState as saveSignin, step as signinStep } from '../team/signin.ts';
 import { findIdleServers, stopLine, stopTree } from '../team/idle-servers.ts';
@@ -1710,6 +1710,8 @@ async function captureWords(): Promise<void> {
 const WORK_FINDINGS = workFindingsPath(MANAGER_NOTES_DIR);
 let workChecking = false;
 async function workCheck(): Promise<void> {
+  const rested = new Set(loadJobs(JOBS).filter((j) => weekRests(j.room) && holdsCheck(j, Date.now())).map((j) => j.id));
+  if (rested.size) updateJobs(JOBS, (all) => all.map((j: Job) => (rested.has(j.id) ? { ...j, checkHeld: true as const } : j)));
   if (workChecking) return;
   // A check is a Claude run too: none while the 5-hour guard has every room resting.
   if (loadGuard(GUARD).rooms === 0) return;
@@ -1741,7 +1743,7 @@ async function workCheck(): Promise<void> {
   const at = now;
   const today = localDay(new Date(now));
   updateJobs(JOBS, (all) =>
-    all.map((j) => (j.id === job.id ? { ...j, check: { state: 'checking' as const, at }, checksDay: today, checksToday: (j.checksDay === today ? (j.checksToday ?? 0) : 0) + 1 } : j)),
+    all.map((j) => (j.id === job.id ? { ...j, checkHeld: undefined, check: { state: 'checking' as const, at }, checksDay: today, checksToday: (j.checksDay === today ? (j.checksToday ?? 0) : 0) + 1 } : j)),
   );
   const here = live.filter((s) => worksIn(s.realCwd, job.room)).sort((a, b) => lastActiveAt(b) - lastActiveAt(a));
   let git = '';

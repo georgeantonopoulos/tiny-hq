@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { afterVerdict, autoId, behindNote, boardCheck, checkerTools, checkPrompt, due, fileWords, idleAuto, parseVerdict, AUTO_IDLE_MS, type RoomNow } from '../src/team/work-check.ts';
+import { afterVerdict, autoId, holdsCheck, behindNote, boardCheck, checkerTools, checkPrompt, due, fileWords, idleAuto, parseVerdict, AUTO_IDLE_MS, type RoomNow } from '../src/team/work-check.ts';
 import { backClock, BACK_FOR_MS, decide, describeJobs, freshStart, isStopped, MAX_BACKS, nudgeLine, openOwed, overdue, stoppedManagerLine, validJob, type Job, type RoomNow as JobRoom } from '../src/team/jobs.ts';
 
 const now = Date.parse('2026-11-28T12:00:00.000Z');
@@ -288,4 +288,14 @@ test('a FULL verdict leaves a wait or a hold set while the check ran', () => {
     assert.equal(after.status, parked.status);
     assert.equal(after.sentBack, undefined, 'passed: nothing left to send back');
   }
+});
+
+test('a job marked done just before a weekly hold is still checked after it', () => {
+  const none = new Set<string>();
+  const done = job({ status: 'done', updatedAt: now - 3 * 86_400_000, createdAt: now - 4 * 86_400_000 });
+  const room: RoomNow = { ...quiet, workAt: done.updatedAt - 1000 };
+  assert.equal(holdsCheck(job({ status: 'done' }), now), true);
+  assert.equal(holdsCheck(done, now), false, 'already past its day when the hold found it');
+  assert.equal(due(done, room, now, none), false);
+  assert.equal(due({ ...done, checkHeld: true }, room, now, none), true);
 });

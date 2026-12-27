@@ -68,6 +68,8 @@ export interface Job {
   check?: JobCheck;
   checkedAt?: number;
   checkRounds?: number;
+  // Marked done while the weekly hold rested its room: its check waits for the hold to end.
+  checkHeld?: true;
   // Sent back by a failed check on finished work: how many times, and since when. The clock stands
   // still while the job waits on the owner or on a hold (`pausedAt`).
   sentBack?: { n: number; since: number; pausedAt?: number };
