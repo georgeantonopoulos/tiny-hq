@@ -37,7 +37,7 @@ import { realpathSync, statSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { DATA_DIR, MANAGER_DIR, MANAGER_NOTES_DIR } from '../paths.ts';
 import { floorPath, loadSeats } from '../office/seats.ts';
-import { roomOfFolder, roomOfSession } from '../office/room-of-folder.ts';
+import { officeRoom } from '../office/room-here.ts';
 import { checkOnlyOwner, takeOnlyOwner } from '../team/only-owner.ts';
 import { heldLine, waitsForList } from '../team/ask-list.ts';
 import { type CodexFacts, codexLine, codexRefusal, mergeAsked, mergePrs, readCodexFacts } from '../team/codex-check.ts';
@@ -78,10 +78,7 @@ for (const [flag, set] of [['--no-look', (v: string) => (noLook = v)], ['--text'
 // nobody's head. A folder that is no room can't be shown at all, so it's refused. Without a floor
 // record yet, as before.
 function floorRoom(f: string, session?: string): string {
-  const seats = loadSeats(floorPath(DATA_DIR));
-  if (!seats) return f;
-  const rooms = [...seats.seated.map((r) => { try { return realpathSync(r); } catch { return r; } }), realpathSync(MANAGER_DIR)];
-  const found = (session ? roomOfSession(session, rooms) : undefined) ?? roomOfFolder(f, rooms);
+  const found = officeRoom(f, session);
   if (!found) {
     console.error(`No button: ${f} isn't a room on the office floor, or a worktree or clone of one, so the owner would never see it. Run ask from your room's folder (or a worktree of it).`);
     process.exit(2);

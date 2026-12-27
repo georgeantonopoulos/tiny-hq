@@ -51,7 +51,7 @@ export interface Job {
   items?: CheckItem[];
   // Proof supplied by the room when marking a task `ready` for verification before `done`.
   readyProof?: string;
-  // The desk report the room filed when it finished (manager/desk add): `job ready` and `job done` are
+  // The desk report the room filed when it finished (manager/desk update): `job ready` and `job done` are
   // refused without one, so the owner never has to ask for it.
   deskReport?: string;
   // What the job and its room looked like at the last nudge (src/team/job-movement.ts), and how
@@ -212,8 +212,8 @@ export function validJob(j: unknown): Job | undefined {
 // --desk; it must be on the desk and filed (or updated) after the job was opened, so an old page
 // can't stand in. Returns why it's refused, or undefined when the report counts.
 export const DESK_STEP = (cli: string, id: string) =>
-  `put a short report on the owner's desk first: ${cli.replace(/job$/, 'desk')} add "<headline: what you found or shipped>" <report.md> --from "<your name>" ` +
-  `(what's done, what was dropped and what isn't done, each with why; pictures of the real thing), then pass the id it prints: ${cli} done ${id} --desk <report id>`;
+  `put it on top of your project's report on the owner's desk first: ${cli.replace(/job$/, 'desk')} update "<headline: what is new or fixed>" <update.md> ` +
+  `(120 words at most, with screenshots: what's done, what was dropped and what isn't done, each with why), then pass the id it prints: ${cli} done ${id} --desk <report id>`;
 export function deskMissing(job: Pick<Job, 'id' | 'createdAt'>, reports: readonly { id: string; at: number }[], given: string | undefined, cli: string): string | undefined {
   if (!given) return `No desk report for ${job.id}: ${DESK_STEP(cli, job.id)}.`;
   const r = reports.find((x) => x.id === given);
@@ -491,7 +491,7 @@ export function nudgeLine(job: Job, cli: string, brief = `~/.tiny-hq/manager/job
       `A choice that changes what the owner gets (data source, design, approach): ${cli.replace(/job$/, 'ask')} "<question>" --why choice --tried "<what you compared>" --choices "<your pick>" "<other>". Small, reversible choices are yours: add them to their evening note (${cli.replace(/job$/, 'evening')} add "<what you decided, and why>"). If it's a public post, a payment, something that can't be undone, a password or 2-factor code you can't get past, or a step only their hands can do (a macOS System Settings switch: --why hands, with the exact steps), run: ${cli} wait ${job.id} "<the one thing the owner must do>" --why <${WHY_LIST}> --tried "<what you already tried>" (for a post add --text "<the exact text>" --target <owner/repo#N or page URL>: their Approve then lets exactly that go up there, once). ` +
       itemsLine(job, cli) +
       owedLine(job, cli) +
-      `When it's verified, put your report on the owner's desk (${cli.replace(/job$/, 'desk')} add "<headline>" <report.md> --from "<your name>": done, dropped and not done, each with why), then mark it ready (${cli} ready ${job.id} "<what you checked, how, and on which device>" --desk <report id>) or run: ${cli} done ${job.id} --desk <report id>, and report to your manager.`,
+      `When it's verified, put it on top of your project's report on the owner's desk (${cli.replace(/job$/, 'desk')} update "<headline>" <update.md>, short, with screenshots: done, dropped and not done, each with why), then mark it ready (${cli} ready ${job.id} "<what you checked, how, and on which device>" --desk <report id>) or run: ${cli} done ${job.id} --desk <report id>, and report to your manager.`,
     5200, // fixed text ~2.3k + title (120) + done (1200) + items (~600) + owed (~800): never cut the rules or the closing "done" step
   );
 }
@@ -512,7 +512,7 @@ export function startJobPrompt(job: Job, brief = `~/.tiny-hq/manager/jobs/${job.
     `The owner started task "${job.title}" (${job.id}) with a 1-click Go on the whiteboard. ` +
       `Job ${job.id}: read ${brief} first. Done when: ${job.done}. ` +
       (checks.length ? `Checklist: ${checks.map((x) => `(${x.n}) ${x.c.text}`).join('; ')}. ` : '') +
-      `When finished and verified on the real device/output, put your report on the owner's desk (${cli.replace(/job$/, 'desk')} add "<headline>" <report.md> --from "<your name>"), run ${cli} ready ${job.id} "<what you checked, how, and on which device>" --desk <report id> and report to your manager.`,
+      `When finished and verified on the real device/output, put it on top of your project's report on the owner's desk (${cli.replace(/job$/, 'desk')} update "<headline>" <update.md>, short, with screenshots), run ${cli} ready ${job.id} "<what you checked, how, and on which device>" --desk <report id> and report to your manager.`,
     2400,
   );
 }

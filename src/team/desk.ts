@@ -27,6 +27,8 @@ export interface Report {
   from: string; // who filed it (the manager, or a room's person); '' for a file the owner put there themselves
   at: number;
   read?: number; // when the owner first opened it
+  project?: string; // the room this page is the one running report of (desk-project.ts)
+  latest?: string; // that page's newest headline, shown on its tile
   path?: string; // the file under the desk folder, '/'-separated; missing while it's only in the office
 }
 
@@ -34,7 +36,7 @@ export interface Report {
 export type DeskEntry = Report & { folder: string };
 
 const ID = /^[a-z0-9]{8,16}$/;
-const oneLine = (s: string, n: number) => s.replace(/[\x00-\x1f\x7f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, n);
+export const oneLine = (s: string, n: number) => s.replace(/[\x00-\x1f\x7f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, n);
 
 export const deskDir = (dataDir: string) => join(dataDir, 'desk');
 
@@ -73,7 +75,7 @@ export function folderFor(title: string, from = ''): string {
 }
 
 // A folder or file name that is safe on every disk and synced drive: no slashes, no leading dot.
-const safeName = (s: string, n: number) =>
+export const safeName = (s: string, n: number) =>
   oneLine(s.normalize('NFC'), n)
     .replace(/[/\\:*?"<>|]+/g, '-')
     .replace(/^[.\s-]+/, '')
@@ -92,7 +94,7 @@ export function loadIndex(dataDir: string): Report[] {
   }
 }
 
-function saveIndex(dataDir: string, list: Report[]): void {
+export function saveIndex(dataDir: string, list: Report[]): void {
   const dir = deskDir(dataDir);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const tmp = join(dir, `index.json.${process.pid}.tmp`);
@@ -138,7 +140,7 @@ function scan(root: string, depth = DEPTH): { files: string[]; folders: string[]
 const REPORT_FILE = /\.(md|html?)$/i;
 const isHtml = (file: string) => /\.html?$/i.test(file);
 // A report kept only in the office: <dataDir>/desk/<id>.md or .html.
-function flatFile(dataDir: string, id: string): string | undefined {
+export function flatFile(dataDir: string, id: string): string | undefined {
   for (const ext of ['md', 'html']) {
     const f = join(deskDir(dataDir), `${id}.${ext}`);
     if (existsSync(f)) return f;
@@ -147,7 +149,7 @@ function flatFile(dataDir: string, id: string): string | undefined {
 }
 
 const idForPath = (path: string) => createHash('sha1').update(path).digest('hex').slice(0, 12);
-const folderOf = (path: string) => (path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '');
+export const folderOf = (path: string) => (path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '');
 
 // The desk as it is on disk, matched to the index. A report moved to another folder in Finder keeps
 // its title and read mark (matched by file name); a file the owner put there themselves is listed under
@@ -211,6 +213,10 @@ function placeFor(root: string, folder: string, title: string, at: number, id: s
 
 // ---- One document per topic: a document is updated, not filed again as a new version ----
 
+// Old reports live under Archive/ (desk-project.ts); a new one never takes a filed-away one's place.
+export const ARCHIVE = 'Archive';
+export const archived = (path?: string) => !!path && path.startsWith(`${ARCHIVE}/`);
+
 // What a report is about: its title without version marks ("v3", "(current)", "(links checked)"),
 // and only the part before a colon when that part names something on its own (12 letters or more).
 // Tiny HQ's own reports (evening notes, "Sent back three times: <job>") share prefixes across
@@ -235,7 +241,7 @@ export function sameTopic(list: Report[], title: string, from: string, now = Dat
   const t = topicOf(title, from);
   const who = from.trim().toLowerCase();
   return list
-    .filter((r) => r.from.trim().toLowerCase() === who && now - r.at < SAME_TOPIC_DAYS * 86_400_000 && topicOf(r.title, r.from) === t)
+    .filter((r) => !r.project && !archived(r.path) && r.from.trim().toLowerCase() === who && now - r.at < SAME_TOPIC_DAYS * 86_400_000 && topicOf(r.title, r.from) === t)
     .sort((a, b) => b.at - a.at)[0];
 }
 
@@ -263,6 +269,7 @@ export function fileReport(dataDir: string, title: string, markdown: string, fro
   const index = loadIndex(dataDir);
   const old = replace ? index.find((x) => x.id === replace) : sameTopic(index, t, who, now);
   if (replace && !old) throw new Error(`no report ${replace} on the desk to update`);
+  if (old?.project) throw new Error(`${old.id} is a project's running page: add to it with desk update, which keeps what is there`);
   if (old) {
     id = old.id;
     if (old.path) keepOld(dataDir, join(root, old.path), id, now);
@@ -272,7 +279,7 @@ export function fileReport(dataDir: string, title: string, markdown: string, fro
   const r: Report & { replaced?: boolean } = { id, title: t, from: who, at: now, ...(old ? { replaced: true } : {}) };
   try {
     if (!existsSync(dirname(root))) throw new Error('the synced drive is not there');
-    const keepFolder = old?.path ? folderOf(old.path) : undefined;
+    const keepFolder = old?.path && !archived(old.path) ? folderOf(old.path) : undefined;
     const path = placeFor(root, folder?.trim() || keepFolder || folderFor(t, who), t, now, id, ext);
     mkdirSync(dirname(join(root, path)), { recursive: true, mode: 0o700 });
     writeFileSync(join(root, path), markdown, { mode: 0o600 });

@@ -18,7 +18,7 @@ test('job done and job ready are refused without a desk report filed since the j
   assert.equal(cli('add', 'clip', room, 'Landing clip', '--done', 'clip live').status, 0);
   const bare = cli('done', 'clip');
   assert.equal(bare.status, 2);
-  assert.match(bare.stderr, /desk add[\s\S]*--desk <report id>/);
+  assert.match(bare.stderr, /desk update[\s\S]*--desk <report id>/);
   assert.equal(cli('done', 'clip', '--desk', 'nosuch1').status, 2);
   assert.match(cli('done', 'clip', '--desk', old.id).stderr, /filed before job clip started/);
   const notReady = cli('ready', 'clip', 'seen on a phone');
@@ -35,7 +35,7 @@ test('job done and job ready are refused without a desk report filed since the j
 
 test('every line that tells a room how to finish names the desk report', () => {
   const j = validJob({ id: 'x', room: '/r', title: 't', done: 'd', status: 'active', createdAt: 1, updatedAt: 1 })!;
-  for (const line of [nudgeLine(j, '/c/manager/job'), startJobPrompt(j)]) assert.match(line, /desk add[\s\S]*--desk <report id>/);
+  for (const line of [nudgeLine(j, '/c/manager/job'), startJobPrompt(j)]) assert.match(line, /desk update[\s\S]*--desk <report id>/);
   assert.equal(deskMissing(j, [{ id: 'a', at: 2 }], 'a', 'job'), undefined);
   assert.equal(validJob({ ...j, deskReport: 'abc123' })!.deskReport, 'abc123');
 });

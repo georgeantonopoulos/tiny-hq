@@ -12,6 +12,8 @@ export interface DeskReport {
   at: number;
   read?: number;
   folder: string; // '' for the top of the desk folder, else 'Security' or 'Security/Atlas'
+  project?: string; // a project's one running page: these come first on the desk
+  latest?: string; // its newest headline
   link?: string; // the report as its own page, signed by the office (good for 12 hours)
 }
 
@@ -55,6 +57,13 @@ export function deskTree(t: DeskTree): Folder {
   };
   sort(top);
   return top;
+}
+
+// What a folder shows, in order: the projects' running pages (newest first), folders, loose reports,
+// and the archive last.
+export function deskOrder(f: Folder): (Folder | DeskReport)[] {
+  const old = (x: Folder) => x.path === 'Archive';
+  return [...f.reports.filter((r) => r.project), ...f.folders.filter((x) => !old(x)), ...f.reports.filter((r) => !r.project), ...f.folders.filter(old)];
 }
 
 const count = (f: Folder): { all: number; unread: number } =>
@@ -218,7 +227,7 @@ export class Desk {
     }
     const grid = document.createElement('div');
     grid.className = 'desk-tiles';
-    grid.append(...f.folders.map((x) => this.folderTile(x)), ...f.reports.map((r) => this.fileTile(r)));
+    grid.append(...deskOrder(f).map((x) => ('reports' in x ? this.folderTile(x) : this.fileTile(x))));
     this.body.replaceChildren(grid);
     this.body.scrollTop = 0;
   }
@@ -232,7 +241,7 @@ export class Desk {
   }
 
   private fileTile(rep: DeskReport): HTMLElement {
-    const b = tile('file', rep.title, `${rep.from ? `${rep.from} · ` : ''}${short(rep.at)}`);
+    const b = tile('file', rep.title, rep.latest ? `${rep.latest} · ${short(rep.at)}` : `${rep.from ? `${rep.from} · ` : ''}${short(rep.at)}`);
     if (!rep.read) {
       b.classList.add('unread');
       b.append(badge('New'));
