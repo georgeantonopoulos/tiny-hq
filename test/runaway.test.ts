@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { findHogs, HOG_WINDOW_MS, isSystem, nameOf, parsePs, seconds, SIM_MAX_MS, simsToStop, type Sample } from '../src/team/runaway.ts';
+import { findHogs, HOG_WINDOW_MS, isSystem, nameOf, parsePs, seconds, SIM_MAX_MS, simsToStop, type Sample, startsProgram } from '../src/team/runaway.ts';
 
 const SIM = '/private/var/run/com.apple.security.cryptexd/mnt/com.apple.iPhoneOS.SimulatorRuntime-v24/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 27.2.simruntime/Contents/Resources/RuntimeRoot/System/Library/ExtensionKit/Extensions/WebContentExtension.appex/com.apple.WebKit.WebContent';
 
@@ -110,4 +110,32 @@ test('owner: only a command that starts the program counts, not one that looks f
   for (const c of ['pgrep PlayBox', 'grep -r PlayBox src', 'kill $(pgrep -f PlayBox)', 'ls /Applications/PlayBox.app', 'echo open the PlayBox docs', 'open notes/PlayBox.txt']) {
     assert.equal(ran(c), undefined, c);
   }
+});
+
+test('only a command that starts a program counts, whatever it quotes or puts in front', () => {
+  for (const c of [
+    'DEBUG=1 ./out/PlayBox',
+    'env X=1 PlayBox',
+    'timeout 60 ./PlayBox',
+    './out/PlayBox>log.txt',
+    './out/PlayBox 2>&1 &',
+    '"/srv/My Apps/PlayBox" --demo',
+    'if true; then PlayBox; fi',
+    'open -g file.txt -a PlayBox',
+    'cd out && nohup ./PlayBox &',
+    'open build/PlayBox.app',
+  ])
+    assert.ok(startsProgram(c, 'PlayBox'), c);
+  for (const c of [
+    'pgrep -fl "Xcode|PlayBox"',
+    'grep -E "(PlayBox|Other)" log',
+    'ps aux | grep -E "a|PlayBox"',
+    'git commit -m "fix; PlayBox"',
+    "cat > notes.txt <<'EOF'\nPlayBox\nEOF",
+    'ls out # then; PlayBox',
+    'echo hi > PlayBox',
+    'kill $(pgrep PlayBox)',
+    'open -a TextEdit PlayBox',
+  ])
+    assert.ok(!startsProgram(c, 'PlayBox'), c);
 });

@@ -195,13 +195,55 @@ function commandsIn(text: string): string[] {
   return out;
 }
 
+// The simple commands in a shell line, each as its words. Quoted text stays inside its word, so a `|` or
+// `;` in a search pattern starts nothing; heredoc bodies, comments and redirections are left out.
+function simpleCommands(line: string): string[][] {
+  const text = line.replace(/\\\n/g, ' ').replace(/<<-?[ \t]*(["']?)([A-Za-z_]\w*)\1([^\n]*)\n[\s\S]*?(?:\n[ \t]*\2(?![^\n])|$)/g, '$3');
+  const out: string[][] = [[]];
+  let word = '';
+  let has = false;
+  let redirected = false;
+  const push = () => {
+    if (has && !redirected) out[out.length - 1]!.push(word);
+    if (has) redirected = false;
+    word = '';
+    has = false;
+  };
+  for (const m of text.matchAll(/'([^']*)'|"((?:[^"\\]|\\.)*)"|\\(.)|(\d*(?:>>?|<+)(?:&\d|&-)?|&>>?)|([;&|()`\n]+)|([ \t]+)|((?<![^\s;&|()])#[^\n]*)|([^])/g)) {
+    const [, single, double, escaped, redirect, separator, space, comment, plain] = m;
+    if (redirect !== undefined) {
+      if (/^\d+[<>]/.test(redirect)) word = '';
+      push();
+      redirected = !/&[\d-]$/.test(redirect);
+    } else if (separator !== undefined) {
+      push();
+      redirected = false;
+      out.push([]);
+    } else if (space !== undefined) push();
+    else if (comment === undefined) {
+      word += single ?? double ?? escaped ?? plain;
+      has = true;
+    }
+  }
+  push();
+  return out;
+}
+
+// Words that stand before the program a command runs.
+const BEFORE = /^(?:[A-Za-z_]\w*=.*|nohup|exec|time|env|sudo|nice|caffeinate|timeout|then|do|else|if|while|!|\{|\d+(?:\.\d+)?[smhd]?|-.*)$/;
+
 // Does this shell command start the program: `open X.app` or `open -a X`, or running it by name or path.
 export function startsProgram(command: string, word: string): boolean {
-  const w = word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const end = `(?=$|[\\s;&|)"'])`;
-  const byOpen = `\\bopen\\s+(?:-[a-zA-Z]+\\s+)*(?:"(?:[^"\\n]*/)?${w}(?:\\.app)?/?"|'(?:[^'\\n]*/)?${w}(?:\\.app)?/?'|(?:[^\\s;&|"']*/)?${w}(?:\\.app)?/?${end})`;
-  const byName = `(?:^|[;&|(\\n]\\s*)(?:(?:nohup|exec|time)\\s+)?["']?(?:[^\\s;&|"']*/)?${w}${end}`;
-  return new RegExp(`${byOpen}|${byName}`, 'i').test(command);
+  const is = (x: string) => x.replace(/\/+$/, '').split('/').pop()!.replace(/\.app$/i, '').toLowerCase() === word.toLowerCase();
+  return simpleCommands(command).some((words) => {
+    const at = words.findIndex((x) => !BEFORE.test(x));
+    if (at < 0) return false;
+    const [program, ...args] = words.slice(at);
+    if (program !== 'open') return is(program!);
+    const app = args.indexOf('-a');
+    if (app < 0) return args.some(is);
+    return (args[app + 1] !== undefined && is(args[app + 1]!)) || args.some((x) => /\.app\/?$/i.test(x) && is(x));
+  });
 }
 
 export function ownerByMention<T>(word: string, sessions: { s: T; text: string; at: number }[], now: number): T | undefined {
