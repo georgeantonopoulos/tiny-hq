@@ -25,7 +25,7 @@ import { addAsk, asksPath, loadAsks, updateAsks } from '../team/asks.ts';
 import { normTarget } from '../team/posts.ts';
 import { holdWatch, holdWatchId, loadSchedule, saveSchedule, schedulePath } from '../team/schedule.ts';
 import { listDesk } from '../team/desk.ts';
-import { deskMissing, briefPath, briefTemplate, CHECK_EVERY, MAX_ITEMS, MAX_OWED, MAX_WORDS, openItems, openOwed, trimOwed, describeJobs, emptySections, jobsPath, loadJobs, parseUntil, updateJobs, validJob, type CheckItem, type Job } from '../team/jobs.ts';
+import { deskMissing, freshStart, briefPath, briefTemplate, CHECK_EVERY, MAX_ITEMS, MAX_OWED, MAX_WORDS, openItems, openOwed, trimOwed, describeJobs, emptySections, jobsPath, loadJobs, parseUntil, updateJobs, validJob, type CheckItem, type Job } from '../team/jobs.ts';
 
 const path = jobsPath(MANAGER_NOTES_DIR);
 const [cmd, ...rest] = process.argv.slice(2);
@@ -106,7 +106,7 @@ switch (cmd) {
     });
     if (!j) fail('Not added: check the id (lowercase-with-dashes), the folder, a title and a --done line.');
     put(j!);
-    for (const a of autos) put({ ...a, status: 'done', updatedAt: now });
+    for (const a of autos) put({ ...a, status: 'done', settledAt: now, updatedAt: now });
     if (autos.length) console.log(`Folded Tiny HQ's own task${autos.length > 1 ? 's' : ''} for this room into ${j!.id}: ${autos.map((a) => a.id).join(', ')}.`);
     const bp = briefPath(MANAGER_NOTES_DIR, j!.id);
     if (!existsSync(bp)) {
@@ -212,7 +212,7 @@ switch (cmd) {
     if (!what || i < 0) fail('usage: job hold <id> "<what we are waiting for>" --until <time>   (time: 03:00 | "2026-11-08 03:00" | "in 3h")');
     if (!until) fail('Could not read --until, or it is not within the next 14 days. Use 03:00, "2026-11-08 03:00" or "in 3h".');
     const { waitingFor: _w, ...held } = j;
-    put({ ...held, status: 'active', holdFor: what.slice(0, 300), holdUntil: until!, updatedAt: Date.now(), lastNudge: undefined, nudgesToday: 0, stuckDay: undefined });
+    put({ ...freshStart(held), status: 'active', holdFor: what.slice(0, 300), holdUntil: until!, updatedAt: Date.now(), lastNudge: undefined, nudgesToday: 0, stuckDay: undefined });
     updateAsks(asksPath(MANAGER_NOTES_DIR), (all) => all.filter((a) => a.job !== j.id));
     const watch = holdWatch(j.id, j.title, what.slice(0, 300), until!, JOB_CLI);
     saveSchedule(SCHEDULE, [...loadSchedule(SCHEDULE).filter((t) => t.id !== watch.id), watch]);
@@ -232,7 +232,7 @@ switch (cmd) {
   case 'go': {
     const j = find(rest[0]);
     const { waitingFor: _w, holdFor: _hf, holdUntil: _hu, stuckDay: _sd, noSessionDay: _nd, ...back } = j;
-    put({ ...back, status: 'active', updatedAt: Date.now(), lastNudge: undefined, nudgesToday: 0 });
+    put({ ...freshStart(back), status: 'active', updatedAt: Date.now(), lastNudge: undefined, nudgesToday: 0 });
     updateAsks(asksPath(MANAGER_NOTES_DIR), (all) => all.filter((a) => a.job !== j.id));
     dropWatch(j.id);
     console.log(`${j.id} is active again.`);
@@ -277,10 +277,11 @@ switch (cmd) {
     const owedNow = openOwed(j);
     if (owedNow.length)
       fail(`Not ready: ${j.id} still owes what was promised:\n${owedNow.map((o) => `  ${(j.owed ?? []).indexOf(o) + 1}. ${o.what}`).join('\n')}\nDeliver each, run job delivered ${j.id} <number> "<where it is>", then job ready ${j.id} "<proof>".`);
-    const noDesk = deskMissing(j, listDesk(DATA_DIR).reports, desk, CLI_NAME);
+    // Sent back after its report was filed: the same report, updated in place, still counts.
+    const noDesk = j.deskReport && !desk ? undefined : deskMissing(j, listDesk(DATA_DIR).reports, desk, CLI_NAME);
     if (noDesk) fail(`Not ready: ${noDesk.replace(` done ${j.id} --desk`, ` ready ${j.id} "<proof>" --desk`)}`);
     const { waitingFor: _w, holdFor: _hf, holdUntil: _hu, ...fin } = j;
-    put({ ...fin, status: 'ready', readyProof: proof, deskReport: desk, updatedAt: Date.now() });
+    put({ ...fin, status: 'ready', readyProof: proof, ...(desk ? { deskReport: desk } : {}), updatedAt: Date.now() });
     updateAsks(asksPath(MANAGER_NOTES_DIR), (all) => all.filter((a) => a.job !== fin.id));
     dropWatch(j.id);
     console.log(`${j.id} is marked ready for verification. Once Tiny HQ's check passes, it closes to done automatically.`);
@@ -303,10 +304,13 @@ switch (cmd) {
     const noDesk = j.deskReport && !desk ? undefined : deskMissing(j, listDesk(DATA_DIR).reports, desk, CLI_NAME);
     if (noDesk) fail(`Not done: ${noDesk}`);
     const { waitingFor: _w, holdFor: _hf, holdUntil: _hu, ...fin } = j;
-    put({ ...fin, status: 'done', ...(desk ? { deskReport: desk } : {}), updatedAt: Date.now() });
+    // Your manager closes a job after looking at it, so Tiny HQ doesn’t check it over again.
+    const cwd = realpathSync(process.cwd());
+    const settledAt = [MANAGER_DIR].some((d) => cwd === realpathSync(d) || cwd.startsWith(`${realpathSync(d)}/`)) ? Date.now() : undefined;
+    put({ ...fin, status: 'done', settledAt, ...(desk ? { deskReport: desk } : {}), updatedAt: Date.now() });
     updateAsks(asksPath(MANAGER_NOTES_DIR), (all) => all.filter((a) => a.job !== fin.id));
     dropWatch(j.id);
-    console.log(`${j.id} is done. Once the room is quiet, Tiny HQ checks the work against the owner's words and sends it back if something is missing.`);
+    console.log(settledAt ? `${j.id} is done.` : `${j.id} is done. Once the room is quiet, Tiny HQ checks the work against the owner's words and sends it back if something is missing.`);
     break;
   }
   case 'show': {

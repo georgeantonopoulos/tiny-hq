@@ -7,9 +7,12 @@ import { createHash } from 'node:crypto';
 // - When the room has stopped after really changing something, a fresh, read-only checker is given
 //   their words, what they typed there over two weeks, the room's "done means" list, its last report and
 //   its commits, and names what they would expect to find and doesn't (`due`, `checkPrompt`).
-// - MISSING is only reported to your manager: nothing goes on the job and the room is never sent back
-//   (rooms work only on your manager's words, and send-backs had doubled a week's use). EYES (needs a real screen) goes to your manager.
-//   FULL closes a task Tiny HQ opened. `afterVerdict` is the rule.
+// - Finishing is automatic, within limits. MISSING on finished work puts the job back to active with a
+//   pointer to the findings, and the job nudge sends the room back: at most MAX_BACKS times and
+//   BACK_FOR_MS in all, then Tiny HQ stops and tells your manager once. The owner's new words start the
+//   count again. A job still being worked on, on hold, waiting on them or closed with × is never sent
+//   back. EYES (needs a real screen) goes to your manager. FULL closes a ready job or a task Tiny HQ
+//   opened. `afterVerdict` is the rule.
 // The checker reads outside pages, so its words are data: they live in the findings file, never in
 // a line typed into a chat.
 import { execFile } from 'node:child_process';
@@ -18,12 +21,13 @@ import { basename, dirname, join } from 'node:path';
 import { addSaid, type Said } from './owner-words.ts';
 import { localDay as dayOf } from './schedule.ts';
 const localDay = (t: number) => dayOf(new Date(t));
-import { MAX_WORDS, openOwed, trimOwed, type Job } from './jobs.ts';
+import { CHECK_FINDINGS, isHeld, isStopped, MAX_BACKS, MAX_WORDS, openOwed, trimOwed, type Job } from './jobs.ts';
 
 export const CHECK_GAP_MS = 30 * 60_000; // at most one check per job per half hour
 export const QUIET_FOR_MS = 5 * 60_000; // the room's sessions idle this long
 export const OWNER_TYPING_MS = 5 * 60_000; // the owner typed there this recently: they're mid-conversation, wait
 export const DONE_RECENT_MS = 86_400_000; // a job marked done in the last day is checked once
+export const MAX_CANTS = 2; // "couldn't tell" on finished work, before your manager is told
 export const MAX_CHECKS_A_DAY = 2; // any verdict: the cost cap per job
 export const MAX_ROUNDS = 4; // then Tiny HQ stops checking that job until the owner or your manager moves it
 export const AUTO_IDLE_MS = 12 * 3_600_000; // a task opened by a question that led to no work closes
@@ -72,13 +76,15 @@ export function fileWords(jobs: Job[], room: string, said: Said[], now: number):
 
 /** An office-opened task whose question led to no work closes by itself after a while. */
 export function idleAuto(job: Job, workAt: number | undefined, now: number): boolean {
-  if (!job.auto || job.status !== 'active' || openOwed(job).length) return false;
+  // Sent back and not passed yet: it ends by passing or by the cap, never by going quiet.
+  if (!job.auto || job.status !== 'active' || openOwed(job).length || job.sentBack) return false;
   const last = Math.max(job.createdAt, job.checkedAt ?? 0, job.check?.at ?? 0, workAt ?? 0, ...(job.words ?? []).map((w) => w.at));
   return now - last > AUTO_IDLE_MS;
 }
 
 export interface RoomNow {
   quietFor: number; // ms since the last of its sessions was active (0 while one is busy)
+  empty?: boolean; // no office session in the room and nothing of the owner's running there
   waitingOnOwner: boolean; // an open ask, a pending prompt or dialog
   workAt?: number; // ms: the room's last change
   ownerAt?: number; // ms: the last line they typed there
@@ -87,21 +93,42 @@ export interface RoomNow {
 /** Is it time to check this job? */
 export function due(job: Job, room: RoomNow | undefined, now: number, closedByOwner: Set<string>): boolean {
   if (!room || job.status === 'waiting' || job.status === 'proposed' || closedByOwner.has(job.id)) return false;
-  // The round cap holds until the task moves on: the owner's new words, or the room marking it ready again.
-  const moved = (job.words ?? []).some((w) => w.at > (job.checkedAt ?? 0)) || (job.status === 'ready' && (job.checkedAt ?? 0) < job.updatedAt);
-  if ((job.checkRounds ?? 0) >= MAX_ROUNDS && !moved) return false;
-  if (job.checksDay === localDay(now) && (job.checksToday ?? 0) >= MAX_CHECKS_A_DAY) return false;
+  // The round cap holds until the job moves on: the owner's new words, or the room marking it ready again.
+  const newWords = (job.words ?? []).some((w) => w.at > (job.checkedAt ?? 0));
+  const finished = job.status === 'done' || job.status === 'ready';
+  const unread = finished && (job.checkedAt ?? 0) < job.updatedAt;
+  const moved = newWords || unread;
+  // "Couldn't tell" isn't an answer: tried once more, however old the job, then your manager is told.
+  const retry = job.check?.state === 'cant' && !!job.cants && job.cants < MAX_CANTS;
+  // Your manager looked and closed it, or it was folded into another job: nothing to check.
+  if (job.status === 'done' && job.settledAt && !(job.words ?? []).some((w) => w.at > job.settledAt!)) return false;
+  if (((job.checkRounds ?? 0) >= MAX_ROUNDS || isStopped(job)) && !moved && !retry) return false;
+  // Sent back: read again when the room hands it in (ready, done, or the item delivered on an office task), not mid-fix.
+  if (job.sentBack && job.status === 'active' && !(job.auto && !openOwed(job).length)) return false;
+  // A job still being worked on gets one check a day, so one is left for when the room says it's finished.
+  const midWork = job.status === 'active' && !job.auto && !job.sentBack;
+  if (job.checksDay === localDay(now) && (job.checksToday ?? 0) >= (midWork ? 1 : MAX_CHECKS_A_DAY)) return false;
   // After a verdict that sent nothing back (it's all there, needs eyes, couldn't tell), only the owner's
   // new words or the room marking it ready/done bring another check; more edits alone don't.
-  const finished = job.status === 'done' || job.status === 'ready';
-  if (job.check && job.check.state !== 'missing' && job.check.state !== 'checking' && !finished && !(job.words ?? []).some((w) => w.at > (job.checkedAt ?? 0))) return false;
+  if (job.check && job.check.state !== 'missing' && job.check.state !== 'checking' && !finished && !newWords && !retry) return false;
   if (job.check && now - job.check.at < CHECK_GAP_MS) return false;
-  if (room.quietFor < QUIET_FOR_MS || room.waitingOnOwner) return false;
+  // A room that said a job is finished and closed its session is still checked; otherwise an empty room isn't.
+  if ((room.quietFor < QUIET_FOR_MS && !(room.empty && finished && !job.auto)) || room.waitingOnOwner) return false;
   if (room.ownerAt && now - room.ownerAt < OWNER_TYPING_MS) return false;
   const since = job.checkedAt ?? job.createdAt;
   const worked = (room.workAt ?? 0) > since;
-  if (finished) return now - job.updatedAt < DONE_RECENT_MS && (worked || (job.checkedAt ?? 0) < job.updatedAt) && (job.check?.state !== 'full' || job.check.at < job.updatedAt);
-  return worked;
+  // A job marked ready or done is checked once per marking (or after the owner's new words): more edits
+  // to it bring no re-check.
+  if (finished) {
+    // Closed by its own passed check: that check isn't run again.
+    if (job.status === 'done' && job.check?.state === 'full' && job.check.at >= job.updatedAt && !newWords) return false;
+    // An office task that closed after a question with no work behind it has nothing to check.
+    if (job.status === 'done' && job.auto && !worked && !newWords) return false;
+    // A ready job waits for its check however long that takes; a done one is checked in its first day.
+    if (retry || (job.status === 'ready' && unread)) return true;
+    return now - job.updatedAt < DONE_RECENT_MS && moved;
+  }
+  return worked || retry;
 }
 
 // ---- the checker ----
@@ -193,33 +220,67 @@ export function parseVerdict(out: string): Verdict | undefined {
   return { kind: m[1] === 'EYES' ? 'eyes' : 'cant', text: oneLine(body, 600) || '(no details)' };
 }
 
-/** report: MISSING, told to your manager only. eyes: needs a real screen, to your manager. */
-export type Then = 'report' | 'eyes' | 'none';
+/**
+ * back: MISSING, the job nudge sends the room back. stopped: sent back as often as allowed and still
+ * missing something, your manager is told once. eyes: needs a real screen, to your manager. cant: the
+ * check couldn't tell, MAX_CANTS times running, on work the room called finished.
+ */
+export type Then = 'back' | 'stopped' | 'eyes' | 'cant' | 'none';
 
 /** The job after a verdict, and what Tiny HQ does next. `at` is when the check started. */
-export function afterVerdict(job: Job, v: Verdict, at: number, now: number): { job: Job; then: Then } {
+export function afterVerdict(job: Job, v: Verdict, at: number, now: number, closedByOwner = false): { job: Job; then: Then } {
   const j: Job = { ...job, checkedAt: at };
+  const newWords = (job.words ?? []).some((w) => w.at > (job.checkedAt ?? 0));
+  const finished = job.status === 'done' || job.status === 'ready';
+  if (v.kind !== 'cant') delete j.cants;
   if (v.kind === 'missing') {
-    // Report only: no owed items, no reopening, so no job nudge sends the room back.
     j.check = { state: 'missing', at: now, missing: v.items.length };
-    j.checkRounds = (job.checkRounds ?? 0) + 1;
-    return { job: j, then: 'report' };
+    j.checkRounds = (newWords ? 0 : (job.checkRounds ?? 0)) + 1;
+    // The job may have moved while the check ran: the owner's × and their buttons, and a hold, come first.
+    // A room still working on it hasn't said it's finished, so it isn't sent back to anything.
+    const midWork = job.status === 'active' && !job.auto && !job.sentBack;
+    if (closedByOwner || job.status === 'waiting' || job.status === 'proposed' || isHeld(job, now) || midWork || (job.status === 'done' && job.settledAt)) return { job: j, then: 'none' };
+    // Handed in while this check was reading: it read the old work, so the hand-in keeps its own check.
+    if (finished && job.updatedAt > at) return { job: j, then: 'none' };
+    // His words since the last check, or since Tiny HQ stopped, start the count again.
+    const fresh = newWords || (!!job.stoppedAt && !isStopped(job));
+    const n = fresh ? 0 : (job.sentBack?.n ?? 0);
+    // `updatedAt` stays: the board uses it to say whether the check is older than the hand-in.
+    j.status = 'active';
+    delete j.readyProof;
+    j.owed = trimOwed([...(job.owed ?? []).filter((o) => !o.check || o.delivered), { what: `what Tiny HQ's check found missing: read it in ${CHECK_FINDINGS} under "${job.id}"`, at: now, check: true }]);
+    for (const k of ['lastNudge', 'stuckDay', 'noSessionDay', 'nudgePrint', 'stillNudges'] as const) delete j[k];
+    // Stopped already and handed in once more: still stopped, and your manager already has it.
+    if (isStopped(job) && !fresh) return { job: j, then: 'none' };
+    delete j.stoppedAt;
+    if (n >= MAX_BACKS) return { job: { ...j, stoppedAt: now }, then: 'stopped' };
+    // Time spent waiting on the owner, on a hold, or on this check doesn't count.
+    const b = job.sentBack;
+    j.sentBack = { n: n + 1, since: n && b ? b.since + (b.pausedAt ? now - b.pausedAt : finished ? now - job.updatedAt : 0) : now };
+    return { job: j, then: 'back' };
   }
   if (v.kind === 'full') {
     j.check = { state: 'full', at: now };
     delete j.checkRounds;
+    delete j.sentBack;
+    delete j.stoppedAt;
     // What it found missing before is there now.
     if (j.owed) j.owed = j.owed.map((o) => (o.check && !o.delivered ? { ...o, delivered: now, how: "Tiny HQ's check found it done" } : o));
     // Words that arrived while the check ran were never shown to it: those wait for the next check.
     const newer = (job.words ?? []).some((w) => w.at > at);
-    if (!newer && (j.auto || j.status === 'ready') && j.status !== 'done') {
+    if (!newer && (j.auto || j.status === 'ready' || job.sentBack) && j.status !== 'done') {
       j.status = 'done';
       j.updatedAt = now;
     }
     return { job: j, then: 'none' };
   }
   j.check = { state: v.kind, at: now };
-  return { job: j, then: v.kind === 'eyes' ? 'eyes' : 'none' };
+  if (v.kind === 'eyes') return { job: j, then: 'eyes' };
+  // The first one on finished work is simply tried again (`due`). A new hand-in counts from nothing.
+  if (!finished && !job.sentBack) return { job: j, then: 'none' };
+  j.cants = (newWords || (finished && (job.checkedAt ?? 0) < job.updatedAt) ? 0 : (job.cants ?? 0)) + 1;
+  const mine = closedByOwner || (job.status === 'done' && !!job.settledAt);
+  return { job: j, then: j.cants >= MAX_CANTS && !mine ? 'cant' : 'none' };
 }
 
 // ---- findings: ~/.tiny-hq/manager/work-checks.json ----

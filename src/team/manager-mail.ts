@@ -8,7 +8,8 @@
 export type Route = 'manager' | 'evening' | 'drop';
 
 export const MANAGER_MAIL = {
-  // Tiny HQ's work check (src/team/work-check.ts): something missing, or a job that needs eyes on a real screen.
+  // Tiny HQ's work check (src/team/work-check.ts): a job that needs eyes on a real screen or that it couldn't judge,
+  // and one sent back as often as allowed that still doesn't pass (told once). A send-back itself is not told.
   workCheckBack: 'manager',
   jobDoneCheck: 'manager',
   // The owner typed a goal in a room's chat and Tiny HQ opened a task for it: your manager keeps track.
