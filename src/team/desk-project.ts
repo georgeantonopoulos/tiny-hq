@@ -98,11 +98,12 @@ export function updateProject(dataDir: string, project: Project, headline: strin
     const dropped = before.filter(same);
     if (dropped.length) write(join(deskDir(dataDir), 'replaced', `${old!.id}-${now}.md`), dropped.join('\n\n'));
 
+    const path = there ?? freePath(root, `${safeName(project.name, 80) || 'Project'}.md`);
     const rolled: string[] = [];
     const size = () => updates.reduce((n, u) => n + u.length + 2, 0);
     while (updates.length > 1 && (updates.length > MAX_UPDATES || size() > MAX_PAGE)) rolled.unshift(updates.pop()!);
     if (rolled.length) {
-      const name = safeName(project.name, 80) || 'Project';
+      const name = basename(path, '.md'); // the page's own name, so two projects called alike keep two archives
       const month = new Date(now).toISOString().slice(0, 7);
       const text = rolled.join('\n\n');
       // The month's file, or its next part once that is full.
@@ -115,7 +116,6 @@ export function updateProject(dataDir: string, project: Project, headline: strin
       }
     }
 
-    const path = there ?? freePath(root, `${safeName(project.name, 80) || 'Project'}.md`);
     write(join(root, path), `${updates.join('\n\n')}\n`);
     const id = old?.id ?? Math.random().toString(36).slice(2, 10).padEnd(8, '0');
     const entry: Report = { id, title: oneLine(project.name, 140), from: project.from, at: now, project: project.room, latest: h, path };

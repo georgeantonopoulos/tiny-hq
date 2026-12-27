@@ -5,7 +5,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { deskRoot, fileReport, inlinePictures, listDesk, loadIndex, saveIndex } from '../src/team/desk.ts';
+import { ARCHIVE, deskRoot, fileReport, inlinePictures, listDesk, loadIndex, saveIndex } from '../src/team/desk.ts';
 import { archiveReports, MAX_PAGE, MAX_UPDATES, splitUpdates, updateProject, updateRefused } from '../src/team/desk-project.ts';
 import { type DeskReport, deskOrder, deskTree } from '../web/app/desk.ts';
 
@@ -178,4 +178,14 @@ test('every change to the desk index goes through changeIndex', () => {
   const src = readdirSync('src', { recursive: true, encoding: 'utf8' }).filter((f) => f.endsWith('.ts'));
   const calls = src.flatMap((f) => readFileSync(join('src', f), 'utf8').match(/saveIndex\(/g) ?? []);
   assert.equal(calls.length, 2); // its definition, and changeIndex
+});
+
+test('two projects with the same name keep their old updates apart', () => {
+  const d = mkdtempSync(join(tmpdir(), 'desk-twins-'));
+  for (const room of ['/srv/a/shop', '/srv/b/shop'])
+    for (let i = 0; i < MAX_UPDATES + 1; i++) updateProject(d, { room, name: 'Shop', from: 'Nova' }, `Update ${i}`, `from ${room}`, T + i);
+  const archives = join(deskRoot(d), ARCHIVE);
+  assert.deepEqual(readdirSync(archives).sort(), ['Shop', 'Shop (2)']);
+  for (const [dir, room] of [['Shop', '/srv/a/shop'], ['Shop (2)', '/srv/b/shop']] as const)
+    for (const f of readdirSync(join(archives, dir))) assert.ok(readFileSync(join(archives, dir, f), 'utf8').includes(`from ${room}`), dir);
 });

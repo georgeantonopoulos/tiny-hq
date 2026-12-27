@@ -588,7 +588,8 @@ export class Bubbles {
   open(id: string): void {
     const p = this.people.get(id);
     if (!p || this.panel?.id === id) return;
-    if (p.ask) this.openAsk(id);
+    if (p.blocked) this.onTap(id); // answered in the room itself, as its badge does
+    else if (p.ask) this.openAsk(id);
     else if (p.line) this.openMessage(id);
   }
 

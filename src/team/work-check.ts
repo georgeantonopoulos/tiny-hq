@@ -262,13 +262,16 @@ export function afterVerdict(job: Job, v: Verdict, at: number, now: number, clos
   if (v.kind === 'full') {
     j.check = { state: 'full', at: now };
     delete j.checkRounds;
-    delete j.sentBack;
     delete j.stoppedAt;
+    // A wait or a hold set while the check ran stands: the job isn't closed over it, and a send-back is
+    // remembered for the check after.
+    const parked = job.status === 'waiting' || job.status === 'proposed' || isHeld(job, now);
+    if (!parked) delete j.sentBack;
     // What it found missing before is there now.
     if (j.owed) j.owed = j.owed.map((o) => (o.check && !o.delivered ? { ...o, delivered: now, how: "Tiny HQ's check found it done" } : o));
     // Words that arrived while the check ran were never shown to it: those wait for the next check.
     const newer = (job.words ?? []).some((w) => w.at > at);
-    if (!newer && (j.auto || j.status === 'ready' || job.sentBack) && j.status !== 'done') {
+    if (!parked && !newer && (j.auto || j.status === 'ready' || job.sentBack) && j.status !== 'done') {
       j.status = 'done';
       j.updatedAt = now;
     }
