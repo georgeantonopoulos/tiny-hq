@@ -102,6 +102,38 @@ export function saveIndex(dataDir: string, list: Report[]): void {
   renameSync(tmp, join(dir, 'index.json'));
 }
 
+// One holder at a time, across Tiny HQ and every room's manager/desk. 'update' is held while a page
+// is rewritten; 'index' only for the moment the index is changed, so Tiny HQ never waits long.
+export function locked<T>(dataDir: string, name: 'update' | 'index', work: () => T): T {
+  const lock = join(deskDir(dataDir), `${name}.lock`);
+  const died = name === 'index' ? 5_000 : 60_000; // held longer than this: left by a run that died
+  mkdirSync(deskDir(dataDir), { recursive: true, mode: 0o700 });
+  for (let i = 0; ; i++) {
+    try {
+      mkdirSync(lock);
+      break;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
+      try {
+        if (Date.now() - statSync(lock).mtimeMs > died) rmSync(lock, { recursive: true, force: true });
+      } catch {}
+      if (i > 100) throw new Error('another update is being written; try again in a minute');
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
+    }
+  }
+  try {
+    return work();
+  } finally {
+    rmSync(lock, { recursive: true, force: true });
+  }
+}
+
+// The only way the index is changed: read and written back in one held moment, so what another
+// process filed meanwhile is never dropped.
+export function changeIndex(dataDir: string, change: (list: Report[]) => Report[]): void {
+  locked(dataDir, 'index', () => saveIndex(dataDir, change(loadIndex(dataDir))));
+}
+
 // Every folder and Markdown file under the desk folder, '/'-separated. Symlinks and hidden names
 // are skipped, so nothing outside the folder can be pulled in. The page shows reports at most
 // DEPTH folders down; the unread count and filing use the same limit, so nothing is counted unseen.
@@ -187,8 +219,7 @@ export function listDesk(dataDir: string): { root: string; folders: string[]; re
   }
   // Reports still only in the office (the synced folder wasn't there when they were filed).
   for (const r of index) if (!r.path && flatFile(dataDir, r.id)) out.push({ ...r, folder: '' });
-  // Re-read just before saving, so a report another process filed meanwhile isn't dropped.
-  if (moved.size) saveIndex(dataDir, loadIndex(dataDir).map((x) => (moved.has(x.id) ? { ...x, path: moved.get(x.id) } : x)));
+  if (moved.size) changeIndex(dataDir, (list) => list.map((x) => (moved.has(x.id) ? { ...x, path: moved.get(x.id) } : x)));
   return { root, folders, reports: out.sort((a, b) => b.at - a.at) };
 }
 
@@ -290,7 +321,7 @@ export function fileReport(dataDir: string, title: string, markdown: string, fro
     writeFileSync(join(deskDir(dataDir), `${id}.${ext}`), markdown, { mode: 0o600 });
   }
   const { replaced: _, ...entry } = r;
-  saveIndex(dataDir, [entry, ...loadIndex(dataDir).filter((x) => x.id !== id)].slice(0, 2000));
+  changeIndex(dataDir, (list) => [entry, ...list.filter((x) => x.id !== id)].slice(0, 2000));
   return r;
 }
 
@@ -300,9 +331,8 @@ export function fileReport(dataDir: string, title: string, markdown: string, fro
 export function copyFlatReports(dataDir: string): number {
   const root = deskRoot(dataDir);
   if (!existsSync(dirname(root))) return 0; // the synced drive isn't there: try again later
-  const index = loadIndex(dataDir);
-  let n = 0;
-  for (const r of index) {
+  const copied = new Map<string, string>();
+  for (const r of loadIndex(dataDir)) {
     if (r.path) continue;
     const src = flatFile(dataDir, r.id);
     if (!src) continue;
@@ -310,12 +340,11 @@ export function copyFlatReports(dataDir: string): number {
       const path = placeFor(root, folderFor(r.title, r.from), r.title, r.at, r.id, isHtml(src) ? 'html' : 'md');
       mkdirSync(dirname(join(root, path)), { recursive: true, mode: 0o700 });
       copyFileSync(src, join(root, path));
-      r.path = path;
-      n++;
+      copied.set(r.id, path);
     } catch {}
   }
-  if (n) saveIndex(dataDir, index);
-  return n;
+  if (copied.size) changeIndex(dataDir, (list) => list.map((x) => (copied.has(x.id) && !x.path ? { ...x, path: copied.get(x.id) } : x)));
+  return copied.size;
 }
 
 // Points the desk at a new folder and copies the reports already filed in the old one across,
@@ -368,7 +397,7 @@ export function openReport(dataDir: string, id: string, now = Date.now(), mark =
   const file = fileOf(dataDir, r);
   if (!file) return undefined;
   const index = loadIndex(dataDir);
-  if (mark && index.some((x) => x.id === id && !x.read)) saveIndex(dataDir, index.map((x) => (x.id === id ? { ...x, read: now } : x)));
+  if (mark && index.some((x) => x.id === id && !x.read)) changeIndex(dataDir, (list) => list.map((x) => (x.id === id ? { ...x, read: now } : x)));
   const html = isHtml(file) ? '<p>This report is its own page: open it from the desk, it opens in a new tab.</p>' : renderMarkdown(readFileSync(file, 'utf8'));
   return { ...r, read: r.read ?? (mark ? now : undefined), html };
 }
@@ -529,7 +558,9 @@ const PICTURE_LINE = /^\s*!\[([^\]]*)\]\(([^)\s]+)\)\s*$/;
 // fixes the path rather than the owner getting a page with a hole in it.
 export function inlinePictures(md: string, baseDir: string): string {
   const missing: string[] = [];
-  const out = md.replace(/!\[([^\]]*)\]\(([^)\s]+)\)/g, (m, cap: string, src: string) => {
+  // Spaces and one pair of brackets are fine: "Screenshot 2026-12-25 at 18.00.00 (2).png".
+  const out = md.replace(/!\[([^\]]*)\]\(([^()\n]+(?:\([^()\n]*\)[^()\n]*)*)\)/g, (m, cap: string, raw: string) => {
+    const src = raw.trim().replace(/^<(.*)>$/, '$1').replace(/\s+"[^"]*"$/, '');
     if (/^(data:|https?:)/i.test(src)) return m;
     const path = src.startsWith('~/') ? join(process.env.HOME ?? '', src.slice(2)) : isAbsolute(src) ? src : resolve(baseDir, src);
     if (!existsSync(path) || !statSync(path).isFile()) {

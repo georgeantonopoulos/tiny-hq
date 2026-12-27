@@ -67,7 +67,7 @@ Your room's goal is background: you never take steps toward it on your own. Your
 
 `~/.tiny-hq/app/manager/desk update "<headline: what is new or fixed>" <update.md>`
 
-- **It goes on top by itself**, dated, above what was there. The page is made the first time and the oldest updates move to the archive; it needs no title, folder or id from you. The same headline again replaces that update.
+- **It goes on top by itself**, dated, above what was there. The page is made the first time and the oldest updates move to the archive; it needs no title, folder or id from you. The same headline again within a day replaces that update.
 - **Pictures first:** a screenshot of the new feature, or before and after for a fix, from the real thing, on a line of its own: `![what they are looking at](shot.png)`. Lines one after another sit side by side. An update without one is refused; if there is truly nothing to see, `--no-picture "<why>"`.
 - **Short:** 120 words at most, captions included; longer is refused. What they can do now, or what no longer goes wrong. What isn't done, in one line. No method, no test counts, no recap of older updates.
 - **It's there only if it printed "On the owner's desk".** Pass a "NOT CONFIRMED" line to your manager instead.

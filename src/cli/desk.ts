@@ -11,7 +11,7 @@
 
 import { readFileSync, realpathSync } from 'node:fs';
 import { dirname, isAbsolute, resolve } from 'node:path';
-import { DATA_DIR } from '../paths.ts';
+import { DATA_DIR, MANAGER_DIR } from '../paths.ts';
 import { officeOpens } from '../team/desk-check.ts';
 import { isManagerRoom, officeRoom, roomLabel } from '../office/room-here.ts';
 import { floorPath, loadSeats } from '../office/seats.ts';
@@ -37,7 +37,10 @@ const read = (file: string): string => {
   }
 };
 const baseOf = (file: string) => (file === '-' ? process.cwd() : dirname(resolve(file)));
-const room = () => officeRoom(realpathSync(process.cwd()), process.env.CLAUDE_CODE_SESSION_ID);
+const room = () => {
+  const r = officeRoom(realpathSync(process.cwd()), process.env.CLAUDE_CODE_SESSION_ID);
+  return r && isManagerRoom(r) ? MANAGER_DIR : r; // your manager's folder and anything in it share one page
+};
 
 if (cmd === 'update') {
   const noPicture = opt('--no-picture');

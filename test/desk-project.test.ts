@@ -5,8 +5,8 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { deskRoot, fileReport, listDesk, loadIndex, saveIndex } from '../src/team/desk.ts';
-import { archiveReports, MAX_UPDATES, splitUpdates, updateProject, updateRefused } from '../src/team/desk-project.ts';
+import { deskRoot, fileReport, inlinePictures, listDesk, loadIndex, saveIndex } from '../src/team/desk.ts';
+import { archiveReports, MAX_PAGE, MAX_UPDATES, splitUpdates, updateProject, updateRefused } from '../src/team/desk-project.ts';
 import { type DeskReport, deskOrder, deskTree } from '../web/app/desk.ts';
 
 const PIC = '![The kiln](data:image/png;base64,iVBORw0KGgo=)';
@@ -136,4 +136,46 @@ test('desk add from a room needs the words the owner asked with', () => {
 
 test('the rooms are told', () => {
   for (const f of ['skills/theoffice/SKILL.md', 'agents/worker-brief.md']) assert.match(readFileSync(new URL(`../${f}`, import.meta.url), 'utf8'), /manager\/desk update/, f);
+});
+
+test('a headline used again days later is a new update, not a correction', () => {
+  const d = desk();
+  updateProject(d, grove, 'Bug fixes', 'first', T);
+  assert.equal(updateProject(d, grove, 'Bug fixes', 'second', T + 7 * 86_400_000).replaced, false);
+  assert.equal(splitUpdates(readFileSync(join(deskRoot(d), 'Webshop.md'), 'utf8')).length, 2);
+});
+
+test('a screenshot under its macOS name is taken; an open code block is refused', () => {
+  const d = desk();
+  const png = Buffer.from('iVBORw0KGgo=', 'base64');
+  writeFileSync(join(d, 'Screenshot 2026-12-25 at 18.00.00 (2).png'), png);
+  writeFileSync(join(d, 'b.png'), png);
+  const md = inlinePictures('![k](Screenshot 2026-12-25 at 18.00.00 (2).png) and ![b](b.png)', d);
+  assert.equal(md.match(/data:image\/png/g)?.length, 2);
+  assert.match(updateRefused('H', `${PIC}\n\n\`\`\`bars\nA: 1`) ?? '', /not closed/);
+});
+
+test('archiving leaves an empty folder the owner made', () => {
+  const d = desk();
+  const r = fileReport(d, 'Old one', 'x', 'Nova', T, 'oldreport1', 'Research and answers');
+  mkdirSync(join(deskRoot(d), 'Mine'));
+  archiveReports(d, [r.id]);
+  assert.ok(existsSync(join(deskRoot(d), 'Mine')));
+  assert.ok(!existsSync(join(deskRoot(d), 'Research and answers')));
+});
+
+test('a full month in the archive goes on in part 2, and keeps filling it', () => {
+  const d = desk();
+  const big = 'x'.repeat(MAX_PAGE / 2.2);
+  for (let i = 0; i < 7; i++) updateProject(d, grove, `U${i}`, `${big}`, T + i);
+  const files = readdirSync(join(deskRoot(d), 'Archive', 'Webshop'));
+  assert.equal(files.length, 3, files.join());
+  const all = files.flatMap((f) => splitUpdates(readFileSync(join(deskRoot(d), 'Archive', 'Webshop', f), 'utf8')));
+  assert.equal(all.length, 5);
+});
+
+test('every change to the desk index goes through changeIndex', () => {
+  const src = readdirSync('src', { recursive: true, encoding: 'utf8' }).filter((f) => f.endsWith('.ts'));
+  const calls = src.flatMap((f) => readFileSync(join('src', f), 'utf8').match(/saveIndex\(/g) ?? []);
+  assert.equal(calls.length, 2); // its definition, and changeIndex
 });

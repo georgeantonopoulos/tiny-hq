@@ -5,9 +5,9 @@
 // top; what was there stays below. Updates that no longer fit move to Archive/, never away. The page
 // keeps its id, so a job's --desk id and the owner's place on the desk stay the same.
 
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
-import { ARCHIVE, archived, deskDir, deskRoot, listDesk, loadIndex, oneLine, type Report, safeName, saveIndex } from './desk.ts';
+import { ARCHIVE, archived, changeIndex, deskDir, deskRoot, listDesk, loadIndex, locked, oneLine, type Report, safeName } from './desk.ts';
 
 export const MAX_WORDS = 120; // in one update, captions included
 export const MAX_HEADLINE = 90;
@@ -27,6 +27,9 @@ const stamp = (t: number) => {
 
 export const splitUpdates = (md: string): string[] => md.split(START).map((x) => x.trim()).filter(Boolean);
 const headlineOf = (update: string) => /^## ([^\n]+)/.exec(update)?.[1]?.trim() ?? '';
+// The same headline is a correction only while the first one is fresh; next week's "Bug fixes" is news.
+const CORRECTION_MS = 24 * 3_600_000;
+const writtenAt = (update: string) => Date.parse((/^## [^\n]+\n\*([^*\n]+)\*/.exec(update)?.[1] ?? '').replace(',', ''));
 
 export function wordCount(md: string): number {
   return md.replace(PICTURE, ' $1 ').replace(/```\w*/g, ' ').split(/\s+/).filter((w) => /[\p{L}\p{N}]/u.test(w)).length;
@@ -38,6 +41,7 @@ export function updateRefused(headline: string, body: string, noPicture?: string
   if (!h) return 'the update needs a headline: what is new or fixed';
   if (h.length > MAX_HEADLINE) return `the headline is ${h.length} characters; keep it to ${MAX_HEADLINE}`;
   if (!body.trim()) return 'the update is empty';
+  if ((body.match(/^```/gm) ?? []).length % 2) return 'a ``` block is not closed, so every update below it would show as code. Close it';
   const n = wordCount(body);
   if (n > MAX_WORDS) return `the update is ${n} words; keep it to ${MAX_WORDS} at most, captions included. Say what is new or fixed and let the pictures show it`;
   if (!/!\[[^\]]*\]\(data:image\//.test(body) && !noPicture?.trim()) return 'the update has no picture. Add a screenshot of the new feature or the fix (before and after): a line ![what they are looking at](shot.png). Nothing to see in this one? --no-picture "<why>"';
@@ -64,30 +68,6 @@ const write = (file: string, text: string) => {
   renameSync(tmp, file);
 };
 
-// One writer at a time: a room's Claude and Codex may both finish something at once.
-function locked<T>(dataDir: string, work: () => T): T {
-  const lock = join(deskDir(dataDir), 'update.lock');
-  mkdirSync(deskDir(dataDir), { recursive: true, mode: 0o700 });
-  for (let i = 0; ; i++) {
-    try {
-      mkdirSync(lock);
-      break;
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
-      try {
-        if (Date.now() - statSync(lock).mtimeMs > 60_000) rmSync(lock, { recursive: true, force: true }); // left by a run that died
-      } catch {}
-      if (i > 100) throw new Error('another update is being written; try again in a minute');
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
-    }
-  }
-  try {
-    return work();
-  } finally {
-    rmSync(lock, { recursive: true, force: true });
-  }
-}
-
 const freePath = (root: string, path: string): string => {
   const dot = path.lastIndexOf('.');
   let p = path;
@@ -102,10 +82,10 @@ export interface Project {
 }
 
 // Puts one update on top of the project's page, making the page the first time. The same headline
-// again replaces that update, so a correction doesn't leave the wrong version below it.
+// again within a day replaces that update, so a correction doesn't leave the wrong version below it.
 export function updateProject(dataDir: string, project: Project, headline: string, body: string, now = Date.now()): Report & { archivedUpdates: number; replaced: boolean } {
   const root = deskRoot(dataDir);
-  return locked(dataDir, () => {
+  return locked(dataDir, 'update', () => {
     // The page is read, then written back: without the drive that would lose what the owner already has.
     if (!existsSync(dirname(root))) throw new Error("the synced desk folder isn't there right now, so the page can't be read; try again in a few minutes");
     listDesk(dataDir); // follow a page the owner moved in Finder
@@ -113,7 +93,7 @@ export function updateProject(dataDir: string, project: Project, headline: strin
     const h = oneLine(headline, 200);
     const there = old?.path && existsSync(join(root, old.path)) ? old.path : undefined;
     const before = there ? splitUpdates(readFileSync(join(root, there), 'utf8')) : [];
-    const same = (u: string) => headlineOf(u).toLowerCase() === h.toLowerCase();
+    const same = (u: string) => headlineOf(u).toLowerCase() === h.toLowerCase() && now - writtenAt(u) < CORRECTION_MS;
     const updates = [`## ${h}\n*${stamp(now)}*\n\n${demote(body.trim())}`, ...before.filter((u) => !same(u))];
     const dropped = before.filter(same);
     if (dropped.length) write(join(deskDir(dataDir), 'replaced', `${old!.id}-${now}.md`), dropped.join('\n\n'));
@@ -124,19 +104,22 @@ export function updateProject(dataDir: string, project: Project, headline: strin
     if (rolled.length) {
       const name = safeName(project.name, 80) || 'Project';
       const month = new Date(now).toISOString().slice(0, 7);
-      let file = `${ARCHIVE}/${name}/${name}, earlier updates (${month}).md`;
-      const had = existsSync(join(root, file)) ? readFileSync(join(root, file), 'utf8') : '';
       const text = rolled.join('\n\n');
-      const fits = had.length + text.length < MAX_PAGE;
-      if (!fits) file = freePath(root, file);
-      write(join(root, file), fits && had ? `${text}\n\n${had}` : text);
+      // The month's file, or its next part once that is full.
+      for (let part = 1; ; part++) {
+        const file = join(root, `${ARCHIVE}/${name}/${name}, earlier updates (${month}${part > 1 ? `, part ${part}` : ''}).md`);
+        const had = existsSync(file) ? readFileSync(file, 'utf8') : '';
+        if (had && had.length + text.length >= MAX_PAGE) continue;
+        write(file, had ? `${text}\n\n${had}` : text);
+        break;
+      }
     }
 
     const path = there ?? freePath(root, `${safeName(project.name, 80) || 'Project'}.md`);
     write(join(root, path), `${updates.join('\n\n')}\n`);
     const id = old?.id ?? Math.random().toString(36).slice(2, 10).padEnd(8, '0');
     const entry: Report = { id, title: oneLine(project.name, 140), from: project.from, at: now, project: project.room, latest: h, path };
-    saveIndex(dataDir, [entry, ...loadIndex(dataDir).filter((x) => x.id !== id)].slice(0, 2000));
+    changeIndex(dataDir, (list) => [entry, ...list.filter((x) => x.id !== id)].slice(0, 2000));
     return { ...entry, archivedUpdates: rolled.length, replaced: dropped.length > 0 };
   });
 }
@@ -145,7 +128,7 @@ export function updateProject(dataDir: string, project: Project, headline: strin
 // read mark and link. A project's running page stays. Returns the ones moved.
 export function archiveReports(dataDir: string, ids: string[]): { id: string; title: string; path: string }[] {
   const root = deskRoot(dataDir);
-  return locked(dataDir, () => {
+  return locked(dataDir, 'update', () => {
     const all = listDesk(dataDir).reports;
     const moved: { id: string; title: string; path: string }[] = [];
     for (const id of ids) {
@@ -165,18 +148,20 @@ export function archiveReports(dataDir: string, ids: string[]): { id: string; ti
       moved.push({ id, title: r.title, path: to });
       // A file the owner put there has no entry, and its id comes from its path: give it one.
       const { folder: _, ...entry } = r;
-      const index = loadIndex(dataDir);
-      saveIndex(dataDir, index.some((x) => x.id === id) ? index.map((x) => (x.id === id ? { ...x, path: to } : x)) : [...index, { ...entry, path: to }]);
+      changeIndex(dataDir, (list) => (list.some((x) => x.id === id) ? list.map((x) => (x.id === id ? { ...x, path: to } : x)) : [...list, { ...entry, path: to }]));
+      dropEmptied(root, dirname(r.path));
     }
-    dropEmpty(root);
     return moved;
   });
 }
 
-// Folders with nothing in them but Finder's own notes.
-function dropEmpty(dir: string, top = true): void {
-  for (const n of readdirSync(dir)) if (lstatSync(join(dir, n)).isDirectory() && !n.startsWith('.')) dropEmpty(join(dir, n), false);
-  if (top || readdirSync(dir).some((n) => n !== '.DS_Store')) return;
-  rmSync(join(dir, '.DS_Store'), { force: true });
-  rmdirSync(dir);
+// The folder a report just left, and those above it, once nothing but Finder's own notes is in them.
+// Other empty folders are the owner's.
+function dropEmptied(root: string, folder: string): void {
+  for (let f = folder; f && f !== '.'; f = dirname(f)) {
+    const dir = join(root, f);
+    if (readdirSync(dir).some((n) => n !== '.DS_Store')) return;
+    rmSync(join(dir, '.DS_Store'), { force: true });
+    rmdirSync(dir);
+  }
 }
