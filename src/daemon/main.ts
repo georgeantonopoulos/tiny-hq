@@ -58,6 +58,7 @@ import type { Flair } from '../../web/app/flair-kit.ts';
 import { describeScore, jsonl, score } from '../team/scorecard.ts';
 import { copyFlatReports, fileReport, listDesk, shortRoot, openReport, renderMarkdown, reportPage, reportPdf, reportSource, unreadCount } from '../team/desk.ts';
 import { webBuild } from './web.ts';
+import { loadWeek, WEEK_RESUME, weekManagerLine, weekOn, weekPageLine, weekWhy, type WeekChoice } from '../team/week-hold.ts';
 import { addEntry, loadEntries, eveningPath, expiredAsks, expiredLine, fileEvening, restJobs } from '../team/evening.ts';
 import { approvalsPath, grantPass } from '../team/posts.ts';
 import { ASK_WINDOW_MS, bootedSims, EVERY_MS as RUNAWAY_EVERY, OWNER_APPS, findHogs, frontApp, OWNER_USING_MS, hogLine, loadState as loadRunaway, nameOf, ownerByMention, ownerByParent, parents as procParents, processes, roomHotLine, saveState as saveRunaway, searchWord, simsToStop, stopSim, type Sample } from '../team/runaway.ts';
@@ -557,6 +558,7 @@ async function tellGithub(): Promise<void> {
   for (const [name, items] of byRoom) {
     const path = floor.find((r) => r.name === name)?.project?.path;
     const s = path ? pick(live.filter((x) => worksIn(x.realCwd, path) && !worksIn(x.realCwd, MANAGER_DIR)), path) : undefined;
+    if (s && weekWaits(s)) continue; // resting for the week: it hears once the hold is over
     const told = s ? await typeInto(s, roomGithubLine(items), false).catch(() => false as const) : false;
     if (told === 'later' || (s && told !== true)) {
       const first = ghPutOff.get(name) ?? Date.now();
@@ -1106,6 +1108,8 @@ async function typeInto(s: { id: string; sessionId?: string; cwd: string }, line
     console.log(`on call: not typed into ${s.cwd} (${s.id}): ${line.slice(0, 80)}`);
     return false;
   }
+  // Resting for the weekly hold: Tiny HQ's own lines wait for the reset (a hot program still has to be quit).
+  if (!owner && job !== 'hot' && weekWaits(s) && !weekPass.has(s.id)) return 'later';
   // One line at a time per session: each is typed, then Enter half a second later, and a second
   // line arriving in between (The owner's mic while a nudge is mid-way) would merge the two.
   const before = typing.get(s.id) ?? Promise.resolve();
@@ -1730,7 +1734,7 @@ async function workCheck(): Promise<void> {
     };
   };
   const job = loadJobs(JOBS)
-    .filter((j) => workDue(j, roomNow(j.room), now, byOwner))
+    .filter((j) => !weekRests(j.room) && workDue(j, roomNow(j.room), now, byOwner))
     .sort((a, b) => (a.checkedAt ?? a.createdAt) - (b.checkedAt ?? b.createdAt))[0];
   if (!job) return;
   workChecking = true;
@@ -1898,6 +1902,10 @@ async function runEvening(): Promise<void> {
         // The room that asked hears it; a job's own button (job wait) has no asker, so the
         // room's session hears it.
         const asker = a.sessionId ? live.find((x) => x.sessionId === a.sessionId) : a.job ? pick(live.filter((x) => worksIn(x.realCwd, a.folder)), a.folder) : undefined;
+        if (asker && weekWaits(asker)) {
+          expiredUntold.set(id, { ask: a, since: now }); // resting for the week: its day starts when the hold ends
+          continue;
+        }
         const told = asker && !worksIn(asker.realCwd, MANAGER_DIR) ? await typeInto(asker, expiredLine(a), false).catch(() => false as const) : false;
         if (told === true || now - since > 86_400_000) expiredUntold.delete(id);
       }
@@ -1991,9 +1999,22 @@ const GUARD_DRILL = join(DATA_DIR, 'five-hour-drill.json');
 let guardNow: { rooms: number; working: number; paused: Set<string> } = { rooms: Infinity, working: 0, paused: new Set() };
 const guardFull = () => guardNow.working >= guardNow.rooms;
 const guardPaused = (sessionId: string | undefined) => !!sessionId && guardNow.paused.has(sessionId);
+// The weekly hold (src/team/week-hold.ts): the choice in force while the hold is on. Read from disk at
+// start, so nothing is typed into a resting room before the guard's first tick.
+const WEEK = join(DATA_DIR, 'week-hold.json');
+let weekNow: WeekChoice | undefined = ((c) => (c && Date.now() < c.until && loadGuard(GUARD).week !== undefined ? c : undefined))(loadWeek(WEEK));
+function weekRests(cwd: string): boolean {
+  const at = real(cwd);
+  return !!weekNow && !worksIn(at, MANAGER_DIR) && !weekNow.keep.some((k) => worksIn(at, real(k)));
+}
+// A running session that rests.
+const weekWaits = (s: { cwd: string }) => weekRests(s.cwd);
+// Sessions the guard itself is sending back during the hold (the owner spoke to them); only that one line passes.
+const weekPass = new Set<string>();
 function guardLine(): string | undefined {
   const g = loadGuard(GUARD);
   const n = g.paused.length;
+  if (weekNow) return `${weekPageLine(weekNow)}${g.rooms === undefined ? '' : `, up to ${g.rooms} at once`}${n ? `, ${n} paused` : ''}`;
   if (g.rooms === undefined && !n) return undefined;
   return `${g.rooms === undefined ? '' : g.rooms === 0 ? 'All rooms resting' : `Up to ${g.rooms} room${g.rooms === 1 ? '' : 's'}`}${n ? `${g.rooms === undefined ? '' : ', '}${n} paused` : ''}`;
 }
@@ -2013,6 +2034,15 @@ async function fiveHourGuard(): Promise<void> {
     saveGuard(GUARD, state); // saved before anything later can throw, so it is told once
     if (last) await toManager('fiveHourBlind', blindLine(last, blind));
   }
+  // The weekly hold: on from the chosen percent, off at the reset. Your manager hears once, as it comes on.
+  const choice = loadWeek(WEEK);
+  const weekly = weekOn(choice, usage, state.week !== undefined, now);
+  weekNow = weekly ? choice : undefined;
+  if (weekly && state.week === undefined) {
+    state = { ...state, week: now };
+    saveGuard(GUARD, state);
+    await toManager('weekHold', weekManagerLine(choice!));
+  } else if (!weekly) delete state.week;
   const live = (await allSessions()).filter((x) => worksAlive(x.pid ?? 0));
   const all = live.filter((x) => x.kind !== 'interactive');
   const rooms = floor.rooms.filter((r) => r.kind === 'project' && r.project).map((r) => r.project!.path);
@@ -2021,12 +2051,23 @@ async function fiveHourGuard(): Promise<void> {
   const rankOf = (cwd: string) => Math.min(NO_JOB, ...jobs.filter((j) => worksIn(cwd, real(j.room))).map((j) => j.rank ?? NO_RANK));
   const working = ours.filter((x) => x.status === 'busy' && !x.servers);
   const held0 = new Map(state.paused.map((p) => [p.id, p]));
-  const resting = ours.filter((x) => x.status !== 'busy' && held0.has(x.id)).length;
-  const c = fiveHourCap(usage, state.readings, working.length + resting, now);
+  // Rests for the weekly hold: a Claude room the owner didn't name, unless a line or an answer went to it, or it was
+  // started since the hold came on.
+  // His lines are read first, so one typed since the last tick counts before anything is stopped.
+  if (weekly) await captureWords().catch((err) => console.error('5-hour guard: could not read the latest lines:', err));
+  const clicks = weekly ? loadOfficeTyped(OFFICE_TYPED, now) : [];
+  const asked = (x: (typeof ours)[number]) =>
+    (x.startedAt ?? 0) > state.week! ||
+    clicks.some((t) => t.sessionId === x.sessionId && t.at > state.week!) ||
+    rooms.some((p) => worksIn(x.realCwd, p) && (words.rooms[p]?.said ?? []).some((w) => w.at > state.week!));
+  const rests = (x: (typeof ours)[number]) => weekly && weekRests(x.realCwd) && !asked(x);
   const hands = (x: (typeof ours)[number]) => {
     const t = terminals.forSession(x.id);
     return (t?.viewers() ?? 0) > 0 || !!t?.drafting() || !!x.dialog || x.state === 'blocked';
   };
+  const weekStop = new Set(working.filter((x) => rests(x) && !hands(x)).map((x) => x.id));
+  const resting = ours.filter((x) => x.status !== 'busy' && held0.has(x.id) && !rests(x)).length;
+  const c = fiveHourCap(usage, state.readings, working.length - weekStop.size + resting, now);
   const held = working.filter(hands).length;
   // Not stopped again within 2 minutes of an Escape, nor once 3 Escapes in this pause didn't stop it.
   const leaveBe = (id: string) => {
@@ -2034,7 +2075,8 @@ async function fiveHourGuard(): Promise<void> {
     return !!p && (now - p.at < 2 * 60_000 || (p.tries ?? 1) >= MAX_TRIES);
   };
   const stoppable = working.filter((x) => !hands(x) && !leaveBe(x.id)).map((x) => ({ id: x.id, rank: rankOf(x.realCwd), since: x.startedAt ?? 0 }));
-  const stopNow = overCap(stoppable, Number.isFinite(c.rooms) ? Math.max(0, c.rooms - held) : Infinity);
+  const stopNow = overCap(stoppable.filter((x) => !weekStop.has(x.id)), Number.isFinite(c.rooms) ? Math.max(0, c.rooms - held) : Infinity);
+  stopNow.push(...stoppable.filter((x) => weekStop.has(x.id)).map((x) => x.id));
   // A drill (manager/guard drill): stop that room's working session once, as if over the cap, and let it
   // carry on after its minutes. Never one the owner is watching or that waits on them.
   const drill = loadDrill(GUARD_DRILL);
@@ -2049,6 +2091,7 @@ async function fiveHourGuard(): Promise<void> {
     if (d || late) console.log(`5-hour guard: drill for ${drill.folder}: ${d ? `stopping ${d.name ?? d.id}` : 'nothing working there the owner isn\'t on within 10 minutes'}`);
   }
   const stopped: string[] = [];
+  const reasons = new Set<string>();
   const unstoppable: string[] = [];
   for (const id of stopNow) {
     const x = working.find((w) => w.id === id)!;
@@ -2063,43 +2106,50 @@ async function fiveHourGuard(): Promise<void> {
       }
       const prev = held0.get(id);
       const tries = prev && now - prev.at < 30 * 60_000 ? (prev.tries ?? 1) + 1 : 1;
-      const until = drilled.has(id) ? now + drill!.minutes * 60_000 : c.resetsAt;
-      state = { ...state, paused: [...state.paused.filter((p) => p.id !== id), { id, sessionId: x.sessionId, cwd: x.realCwd, at: now, tries, ...(until ? { until } : {}), ...(drilled.has(id) ? { drill: true } : {}) }] };
+      const forWeek = weekStop.has(id);
+      const why = forWeek ? weekWhy(choice!) : c.why;
+      reasons.add(why);
+      const until = forWeek ? choice!.until : drilled.has(id) ? now + drill!.minutes * 60_000 : c.resetsAt;
+      state = { ...state, paused: [...state.paused.filter((p) => p.id !== id), { id, sessionId: x.sessionId, cwd: x.realCwd, at: now, tries, ...(until ? { until } : {}), ...(forWeek ? { week: true } : drilled.has(id) ? { drill: true } : {}) }] };
       const name = roomName(x.realCwd);
       stopped.push(name);
       if (tries >= MAX_TRIES) unstoppable.push(`${name} (SendMessage ${sessionAddress(x.pid, x.name)})`);
-      console.log(`5-hour guard: stopped ${x.name ?? id} mid-turn, try ${tries} (${c.why})`);
+      console.log(`5-hour guard: stopped ${x.name ?? id} mid-turn, try ${tries} (${why})`);
     } catch (err) {
       console.error(`5-hour guard: could not stop ${x.name ?? id}:`, err);
     }
   }
-  if (stopped.length) await toManager('fiveHourPause', `5-hour guard: paused ${stopped.join(', ')} (${c.why}); each carries on by itself once there is room.`);
-  if (unstoppable.length) await toManager('fiveHourResume', `5-hour guard: Escape hasn't stopped ${unstoppable.join(', ')} after ${MAX_TRIES} tries (${c.why}). Ask it to stop at once and wait for Tiny HQ's go.`);
+  if (stopped.length) await toManager('fiveHourPause', `5-hour guard: paused ${stopped.join(', ')} (${[...reasons].join('; ')}); each carries on by itself once there is room.`);
+  if (unstoppable.length) await toManager('fiveHourResume', `5-hour guard: Escape hasn't stopped ${unstoppable.join(', ')} after ${MAX_TRIES} tries (${[...reasons].join('; ')}). Ask it to stop at once and wait for Tiny HQ's go.`);
   // Carry on: best-ranked first, while there's a place under the cap. A paused session that has ended
   // leaves the list; one paused over 12 hours is dropped; one busy again (the owner typed, or an Escape
   // that didn't take) stays listed, untouched, for 30 minutes so its tries are counted.
   let busyNow = working.length - stopped.length;
   const keep: typeof state.paused = [];
-  for (const p of [...state.paused].sort((a, b) => rankOf(a.cwd) - rankOf(b.cwd) || a.at - b.at)) {
-    const x = ours.find((o) => o.id === p.id);
+  for (const p0 of [...state.paused].sort((a, b) => rankOf(a.cwd) - rankOf(b.cwd) || a.at - b.at)) {
+    const x = ours.find((o) => o.id === p0.id);
+    // A room already resting for the 5-hour window when the hold comes on waits for the week too.
+    const p = x && x.status !== 'busy' && rests(x) && !p0.drill ? { ...p0, week: true, until: choice!.until } : p0;
     if (!x) {
       if (live.some((o) => o.id === p.id)) keep.push(p); // still running, just not on the floor this tick
       continue;
     }
-    if (now - p.at > 12 * 60 * 60_000) continue;
+    if (p.week && weekly && asked(x)) continue; // the owner spoke to it: that line replaces the "carry on"
+    if (!p.week && now - p.at > 12 * 60 * 60_000) continue;
     if (x.status === 'busy') {
-      if (now - p.at < 30 * 60_000) keep.push(p);
+      if (now - p.at < 30 * 60_000) keep.push(p); // the owner put it back to work: no longer paused
       continue;
     }
-    const free = p.drill ? p.until !== undefined && now >= p.until && busyNow < c.rooms : mayResume(p, c, busyNow, now);
-    if (stopNow.includes(p.id) || !free) {
+    const free = p.week ? busyNow < c.rooms : p.drill ? p.until !== undefined && now >= p.until && busyNow < c.rooms : mayResume(p, c, busyNow, now);
+    if (stopNow.includes(p.id) || !free || rests(x)) {
       keep.push(p);
       continue;
     }
-    // The room's turn was the owner's job, or work they started there: the resume carries on that job.
-    const line = resumeLine(!p.drill && p.until !== undefined && now >= p.until);
+    // The room's turn was the owner's job, or work the owner started there: the resume carries on that job.
+    const line = p.week ? WEEK_RESUME : resumeLine(!p.drill && p.until !== undefined && now >= p.until);
     const forJob = jobs.some((j) => !j.auto && (j.status === 'active' || j.status === 'waiting') && worksIn(x.realCwd, real(j.room)));
-    const ok = forJob ? await typeInto(x, line, false, () => undefined, false, true) : await typeInto(x, line, false);
+    weekPass.add(x.id);
+    const ok = await (forJob ? typeInto(x, line, false, () => undefined, false, true) : typeInto(x, line, false)).finally(() => weekPass.delete(x.id));
     if (ok === true) {
       busyNow++;
       console.log(`5-hour guard: ${x.name ?? p.id} carries on (${c.why})`);
@@ -2131,12 +2181,14 @@ async function runJobs(): Promise<void> {
     const now = Date.now();
     // Sent back by its check: the clock stands still while it waits on the owner or a hold, and when the
     // time is up Tiny HQ stops and your manager is told once (src/team/jobs.ts).
-    const paused = job.status === 'waiting' || isHeld(job, now) || riding.has(job.id);
+    const weekRest = weekRests(job.room);
+    const paused = job.status === 'waiting' || isHeld(job, now) || riding.has(job.id) || weekRest;
     const clocked = backClock(job, paused, now);
     if (clocked !== job) {
       updateJobs(JOBS, (all) => all.map((j: Job) => (j.id === clocked.id ? backClock(j, paused, now) : j)));
       job = clocked;
     }
+    if (weekRest) continue; // no nudge, check or start until the weekly reset (src/team/week-hold.ts)
     if (overdue(job, now)) {
       const id = job.id;
       await tellStopped(job); // queued until it lands
@@ -2288,6 +2340,7 @@ async function moveRoomsToNewClaude(): Promise<void> {
 const CARRY_ON_TRIES = 3;
 const CARRY_ON_WINDOW = 6 * 60 * 60_000;
 const carriedOn = new Map<string, number[]>(); // session id -> when "carry on" was typed
+const cutOffResting = new Set<string>(); // cut off, then rested for the week: its error may be older than a day afterwards
 async function carryOnAfterApiErrors(): Promise<void> {
   const now = Date.now();
   const all = (await allSessions()).filter((s) => worksAlive(s.pid ?? 0) && s.sessionId && s.status !== 'busy');
@@ -2297,7 +2350,12 @@ async function carryOnAfterApiErrors(): Promise<void> {
     if (!rooms.some((p) => worksIn(s.realCwd, p)) || isOnCall(s.realCwd, config.onCallProjects)) continue;
     if (leaveAlone(s, asking, now) || promptPending(s.sessionId!, s.cwd, DATA_DIR)) continue;
     const err = stoppedOnError(s.sessionId!, s.cwd);
-    if (!err || now - err.at > 24 * 60 * 60_000) continue; // a stall from days ago was left that way on purpose
+    if (!err) cutOffResting.delete(s.sessionId!);
+    if (!err || (now - err.at > 24 * 60 * 60_000 && !cutOffResting.has(s.sessionId!))) continue; // a stall from days ago was left that way on purpose
+    if (weekWaits(s)) {
+      cutOffResting.add(s.sessionId!);
+      continue;
+    }
     const tries = (carriedOn.get(s.sessionId!) ?? []).filter((t) => now - t < CARRY_ON_WINDOW);
     if (tries.length >= CARRY_ON_TRIES || now - (tries.at(-1) ?? 0) < 10 * 60_000) continue;
     carriedOn.set(s.sessionId!, [...tries, now]);

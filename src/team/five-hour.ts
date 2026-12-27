@@ -150,6 +150,7 @@ export interface Paused {
   cwd: string;
   at: number;
   until?: number; // the reset it waits for (or a drill's end)
+  week?: boolean; // resting for the weekly hold (src/team/week-hold.ts)
   drill?: boolean; // stopped by a drill, not by the cap
   tries?: number; // Escapes sent this pause; a turn that keeps going after 3 is left alone and your manager told
 }
@@ -159,6 +160,7 @@ export interface GuardState {
   paused: Paused[];
   why?: string;
   rooms?: number; // the cap at the last tick (absent = no limit), for the page
+  week?: number; // when the weekly hold came on (absent = off)
   blindWarned?: number; // the window (its reset time) the owner's phone was already told the guard can't read
 }
 
@@ -166,7 +168,7 @@ export function loadGuard(path: string): GuardState {
   if (!existsSync(path)) return { readings: [], paused: [] };
   try {
     const s = JSON.parse(readFileSync(path, 'utf8')) as Partial<GuardState>;
-    return { readings: Array.isArray(s.readings) ? s.readings : [], paused: Array.isArray(s.paused) ? s.paused : [], ...(typeof s.why === 'string' ? { why: s.why } : {}), ...(typeof s.rooms === 'number' ? { rooms: s.rooms } : {}), ...(typeof s.blindWarned === 'number' ? { blindWarned: s.blindWarned } : {}) };
+    return { readings: Array.isArray(s.readings) ? s.readings : [], paused: Array.isArray(s.paused) ? s.paused : [], ...(typeof s.why === 'string' ? { why: s.why } : {}), ...(typeof s.rooms === 'number' ? { rooms: s.rooms } : {}), ...(typeof s.week === 'number' ? { week: s.week } : {}), ...(typeof s.blindWarned === 'number' ? { blindWarned: s.blindWarned } : {}) };
   } catch {
     return { readings: [], paused: [] };
   }

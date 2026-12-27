@@ -18,6 +18,7 @@ export const MANAGER_MAIL = {
   repeatAsk: 'manager',
   // Claude's sign-in ends within 2 days (src/team/signin.ts).
   signinEnding: 'manager',
+  weekHold: 'manager', // the weekly hold came on (src/team/week-hold.ts)
   // The 5-hour guard stopped rooms to keep the owner's 5-hour window from running out (src/team/five-hour.ts);
   // the page's usage bar shows it live.
   fiveHourPause: 'evening',
