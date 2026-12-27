@@ -6,7 +6,7 @@
 import { createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, statSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { dirname, extname, join } from 'node:path';
 
 export interface QuickLink {
   name: string;
@@ -17,6 +17,14 @@ export interface QuickLink {
   // first item an absolute path. Clicking the icon starts it when the page isn't answering. Only
   // links.json names it; the page is told just `launchable`.
   launch?: string[];
+  // How the icon looks: a picture on this Mac (an absolute path) used in place of the site's own,
+  // which fills its tile; `fill` does the same for a site icon that is already a whole app icon.
+  iconFile?: string;
+  fill?: boolean;
+  group?: string; // neighbours with the same group sit together; the bar draws a line where it changes
+  // A page that only opens with a key: `{key}` in the url is filled from this file (an absolute
+  // path) when the page asks, so the key is never written in links.json or sent when fetching icons.
+  keyFile?: string;
 }
 
 export const DEFAULT_LINKS: QuickLink[] = [
@@ -25,6 +33,7 @@ export const DEFAULT_LINKS: QuickLink[] = [
 ];
 
 const okUrl = (u: string) => /^https?:\/\//i.test(u) && u.length <= 2000;
+const okPath = (p: unknown): p is string => typeof p === 'string' && p.startsWith('/') && p.length <= 1000;
 const okLaunch = (a: unknown): a is string[] =>
   Array.isArray(a) && a.length > 0 && a.length <= 16 && a.every((x) => typeof x === 'string' && x.length <= 1000) && (a[0] as string).startsWith('/');
 
@@ -50,14 +59,18 @@ export function loadLinks(file: string): QuickLink[] {
         emoji: typeof l.emoji === 'string' && l.emoji ? l.emoji.slice(0, 8) : '🔗',
         ...(typeof l.iconUrl === 'string' && okUrl(l.iconUrl) ? { iconUrl: l.iconUrl } : {}),
         ...(okLaunch(l.launch) ? { launch: l.launch } : {}),
+        ...(okPath(l.iconFile) ? { iconFile: l.iconFile } : {}),
+        ...(l.fill === true ? { fill: true } : {}),
+        ...(typeof l.group === 'string' && l.group ? { group: l.group.slice(0, 40) } : {}),
+        ...(okPath(l.keyFile) ? { keyFile: l.keyFile } : {}),
       }));
   } catch {
     return [];
   }
 }
 
-// The address the daemon itself fetches an icon from: `{here}` is this Mac.
-export const fetchUrl = (url: string) => url.replace(/\{here\}/g, '127.0.0.1');
+// The address the daemon itself fetches an icon from: `{here}` is this Mac, and a key is left out.
+export const fetchUrl = (url: string) => url.replace(/\{here\}/g, '127.0.0.1').replace(/\{key\}/g, '');
 
 // A site's own icon as a data: URL, kept on disk a week (a miss is kept a day), so the page shows
 // the real GitHub cat. Fetched from the link's own site, or the icon address its
@@ -132,18 +145,44 @@ export async function fetchIcon(dir: string, url: string, iconUrl?: string): Pro
   return icon;
 }
 
+const ICON_TYPES: Record<string, string> = { '.svg': 'image/svg+xml', '.png': 'image/png', '.webp': 'image/webp', '.jpg': 'image/jpeg', '.ico': 'image/x-icon' };
+export function fileIcon(path: string): string | undefined {
+  const type = ICON_TYPES[extname(path).toLowerCase()];
+  try {
+    if (!type || statSync(path).size > MAX_ICON) return undefined;
+    return `data:${type};base64,${readFileSync(path).toString('base64')}`;
+  } catch {
+    return undefined;
+  }
+}
+
+const keyFrom = (path: string): string => {
+  try {
+    return readFileSync(path, 'utf8').trim();
+  } catch {
+    return '';
+  }
+};
+
 // For the page: every link with its icon if one is on disk; stale or missing ones are fetched in
 // the background and show on the next load.
 const inFlight = new Set<string>();
 export function linksForPage(file: string, iconDir: string): (QuickLink & { icon?: string })[] {
   return loadLinks(file).map((l) => {
+    const { iconUrl: _, iconFile, keyFile, launch, ...rest } = l;
+    if (keyFile) {
+      // No key to read: the plain address still opens where the browser already holds the site's cookie.
+      const key = keyFrom(keyFile);
+      rest.url = key ? rest.url.replace(/\{key\}/g, encodeURIComponent(key)) : rest.url.replace(/([?&])[^?&=]*=\{key\}(&|$)/, (_m, a: string, b: string) => (b ? a : ''));
+    }
+    const shown = launch ? { ...rest, launchable: true } : rest;
+    const own = iconFile && fileIcon(iconFile);
+    if (own) return { ...shown, icon: own, fill: true };
     const c = cachedIcon(iconDir, l.url);
     if (!c.fresh && !inFlight.has(l.url)) {
       inFlight.add(l.url);
       void fetchIcon(iconDir, l.url, l.iconUrl).finally(() => inFlight.delete(l.url));
     }
-    const { iconUrl: _, launch, ...rest } = l;
-    const shown = launch ? { ...rest, launchable: true } : rest;
     return c.icon ? { ...shown, icon: c.icon } : shown;
   });
 }

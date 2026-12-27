@@ -107,31 +107,61 @@ button.ghost:hover { color: var(--text); }
 /* The quick links: a taskbar along the bottom of the floor. */
 .dock {
   position: absolute; left: 50%; bottom: 12px; transform: translateX(-50%); z-index: 5;
-  display: flex; gap: 6px; padding: 6px 8px; max-width: calc(100% - 32px); overflow-x: auto; scrollbar-width: none;
-  background: color-mix(in srgb, var(--panel) 85%, transparent); border: 1px solid var(--line); border-radius: 16px;
-  box-shadow: 0 6px 20px #0007; backdrop-filter: blur(8px);
+  display: flex; align-items: stretch; padding: 0 4px; max-width: calc(100% - 32px);
+  background: color-mix(in srgb, var(--panel) 88%, transparent); border: 1px solid var(--line); border-radius: 20px;
+  box-shadow: 0 8px 24px #0008, inset 0 1px 0 #ffffff12; backdrop-filter: blur(10px);
 }
 .dock[hidden] { display: none; }
 /* A room card or a board covers the floor's bottom on a phone: the taskbar steps aside (it would hide Open Claude). */
 .card:not(.hidden) ~ .dock, .board:not(.hidden) ~ .dock { display: none; }
 .dock:not([hidden]) ~ .hint { display: none; } /* the taskbar sits where the hint was */
-.dock::-webkit-scrollbar { display: none; }
-.dock-link { display: flex; flex-direction: column; align-items: center; gap: 3px; width: 58px; flex: none; text-decoration: none; color: var(--muted); border-radius: 10px; padding: 3px 0 2px; }
-.dock-tile { width: 40px; height: 40px; border-radius: 10px; display: grid; place-items: center; background: #f4f1f7; box-shadow: 0 2px 6px #0006; transition: transform .12s ease; overflow: hidden; }
+/* The row scrolls when it doesn't fit; its cut-off end fades, so it reads as "more this way". */
+@property --fade-start { syntax: "<length>"; inherits: false; initial-value: 0px; }
+@property --fade-end { syntax: "<length>"; inherits: false; initial-value: 0px; }
+.dock-row {
+  --fade-size: 36px;
+  display: flex; min-width: 0; padding: 9px 6px 7px 4px; overflow-x: auto; scrollbar-width: none; scroll-padding-inline: var(--fade-size);
+  mask:
+    linear-gradient(black, black) no-clip subtract,
+    linear-gradient(to right, black, transparent) 0 0 / var(--fade-start) 100% no-repeat no-clip,
+    linear-gradient(to right, transparent, black) 100% 0 / var(--fade-end) 100% no-repeat no-clip;
+  animation: dock-fade-start linear both, dock-fade-end linear both;
+  animation-timeline: scroll(self inline);
+  animation-range: 0 var(--fade-size), calc(100% - var(--fade-size)) 100%;
+}
+@keyframes dock-fade-start { to { --fade-start: var(--fade-size); } }
+@keyframes dock-fade-end { from { --fade-end: var(--fade-size); } }
+@supports not (animation-timeline: scroll()) {
+  .dock-row { animation: none; }
+  .dock-row.more-start { --fade-start: var(--fade-size); }
+  .dock-row.more-end { --fade-end: var(--fade-size); }
+}
+.dock-row::-webkit-scrollbar { display: none; }
+.dock-line { flex: none; width: 1px; height: 32px; margin: 6px 7px 0; background: var(--line); }
+.dock-link { display: flex; flex-direction: column; align-items: center; gap: 5px; width: 66px; flex: none; text-decoration: none; color: var(--muted); border-radius: 12px; -webkit-tap-highlight-color: transparent; }
+.dock-tile { position: relative; width: 44px; height: 44px; border-radius: 12px; display: grid; place-items: center; background: #f7f5fa; box-shadow: 0 2px 5px #0007; transition: transform .14s ease-out, box-shadow .14s ease-out; overflow: hidden; }
+.dock-tile::after { content: ""; position: absolute; inset: 0; border-radius: inherit; box-shadow: inset 0 0 0 1px #ffffff1f; }
 .dock-tile img { width: 28px; height: 28px; object-fit: contain; }
-.dock-tile.emoji { background: var(--panel-2); font-size: 22px; line-height: 1; }
-.dock-label { font-size: 10.5px; max-width: 56px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.dock-link:hover .dock-tile, .dock-link:focus-visible .dock-tile { transform: translateY(-3px) scale(1.08); }
-.dock-link:hover .dock-label, .dock-link:focus-visible .dock-label { color: #fff; }
-.dock-link.starting .dock-tile { animation: dock-start 0.9s ease-in-out infinite; }
-@keyframes dock-start { 50% { transform: translateY(-4px); opacity: 0.6; } }
-.dock-fold { flex: none; align-self: center; width: 22px; height: 40px; padding: 0; border: 0; border-radius: 8px; background: transparent; color: var(--muted); font: 700 18px/1 var(--font); cursor: pointer; }
-.dock-fold:hover, .dock-fold:focus-visible { color: var(--text); background: #fff1; }
-.dock.folded { padding: 4px; gap: 0; }
-.dock.folded .dock-link { display: none; }
-.dock.folded .dock-fold { height: 32px; }
+.dock-tile.fill img { width: 100%; height: 100%; object-fit: cover; }
+.dock-tile.emoji { background: var(--panel-2); font-size: 24px; line-height: 1; }
+.dock-label { font-size: 11px; line-height: 1.25; max-width: 64px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dock-link:hover .dock-tile, .dock-link:focus-visible .dock-tile { transform: translateY(-3px); box-shadow: 0 6px 12px #0009; }
+.dock-link:active .dock-tile { transform: scale(.93); box-shadow: 0 1px 3px #0009; }
+.dock-link:hover .dock-label, .dock-link:focus-visible .dock-label { color: var(--text); }
 .dock-link:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-@media (max-width: 600px) { .dock { bottom: 8px; } .dock-link { width: 50px; } .dock-tile { width: 36px; height: 36px; } .dock-label { max-width: 48px; } }
+.dock-link.starting .dock-tile { background: #14111a; }
+.dock-link.starting .dock-tile img { opacity: .4; }
+.dock-link.starting .dock-tile::before { content: ""; position: absolute; z-index: 1; width: 22px; height: 22px; border-radius: 50%; border: 3px solid #fff4; border-top-color: #fff; animation: dock-spin .8s linear infinite; }
+.dock-link.starting .dock-label { color: var(--accent); }
+.dock-link.failed .dock-label { color: #ff9a90; }
+@keyframes dock-spin { to { transform: rotate(1turn); } }
+.dock-fold { flex: none; align-self: center; width: 24px; height: 44px; padding: 0; border: 0; border-radius: 10px; background: transparent; color: var(--muted); font: 700 18px/1 var(--font); cursor: pointer; }
+.dock-fold:hover, .dock-fold:focus-visible { color: var(--text); background: #fff1; }
+.dock.folded { padding: 4px; }
+.dock.folded .dock-row { display: none; }
+.dock.folded .dock-fold { height: 32px; }
+@media (prefers-reduced-motion: reduce) { .dock-tile { transition: none; } .dock-link.starting .dock-tile::before { animation-duration: 3s; } }
+@media (max-width: 600px) { .dock { bottom: 8px; max-width: calc(100% - 16px); } }
 .hint {
   position: absolute; left: 12px; bottom: 10px; font-size: 12px; color: var(--muted);
   background: #0007; padding: 4px 8px; border-radius: 6px; pointer-events: none;
