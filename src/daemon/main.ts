@@ -1602,20 +1602,24 @@ async function repeatWatch(): Promise<void> {
     const kind = askKind(a);
     if (kind) fresh.push({ id: a.id, at: a.createdAt, kind, room: roomName(a.folder), what: a.question });
   }
-  const waiting = join(DATA_DIR, 'waiting');
-  for (const f of existsSync(waiting) ? readdirSync(waiting).filter((x) => x.endsWith('.json')) : []) {
+  // Every prompt since the last look. The log is set aside first, so one added meanwhile waits its turn.
+  const log = join(DATA_DIR, 'waiting', 'prompts.jsonl');
+  const taken = `${log}.taken`;
+  if (!existsSync(taken) && existsSync(log)) renameSync(log, taken);
+  for (const line of existsSync(taken) ? readFileSync(taken, 'utf8').split('\n') : []) {
     try {
-      const row = JSON.parse(readFileSync(join(waiting, f), 'utf8')) as { at: number; tool: string; what: string; cwd: string };
+      const row = JSON.parse(line) as { id: string; at: number; tool: string; what: string; cwd: string };
       if (now - row.at > REPEAT_WINDOW_MS || !row.cwd || worksIn(row.cwd, MANAGER_DIR)) continue;
       const room = (floors.latest()?.rooms ?? []).find((r) => r.kind === 'project' && r.project && worksIn(row.cwd, r.project.path));
       const kind = room && promptKind(row);
-      if (kind) fresh.push({ id: `p:${f}:${row.at}`, at: row.at, kind, room: room.name, what: kind.replace(/^prompt /, '') });
+      if (kind) fresh.push({ id: `p:${row.id}:${row.at}`, at: row.at, kind, room: room.name, what: kind.replace(/^prompt /, '') });
     } catch {
-      /* a note being written is read next tick */
+      /* an empty or torn line */
     }
   }
   const { state, repeats } = noteReaches(loadRepeat(REPEAT), fresh, now);
   saveRepeat(REPEAT, state);
+  rmSync(taken, { force: true });
   for (const r of repeats) {
     console.log(`repeat watch: ${r.kind} x${r.reaches.length}`);
     await toManager('repeatAsk', repeatLine(r.kind, r.reaches));

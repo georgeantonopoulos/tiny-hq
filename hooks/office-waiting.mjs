@@ -4,10 +4,12 @@
 // ~/.tiny-hq/waiting/<session_id>.json for the office, which puts a hand over that
 // room's head (Claude Code still reports a session at a permission prompt as "working",
 // so without this a room could sit on a prompt with nothing over its head).
+// Each prompt is also added to waiting/prompts.jsonl for the repeat watch: the note keeps only the
+// latest, and a second prompt within a minute would be lost.
 // Decides one thing only: a room's call to Claude's computer-use tool is turned down with a
 // pointer to peekaboo (COMPUTER_USE below); every other prompt shows as normal. Best effort.
 
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { isRoom } from './room-ask-guard.mjs';
@@ -50,6 +52,7 @@ try {
     const file = join(dir, `${n.id}.json`);
     writeFileSync(`${file}.tmp`, JSON.stringify(n.row), { mode: 0o600 });
     renameSync(`${file}.tmp`, file);
+    appendFileSync(join(dir, 'prompts.jsonl'), `${JSON.stringify({ id: n.id, ...n.row })}\n`, { mode: 0o600 });
   }
 } catch {
   /* never in the way of the prompt */

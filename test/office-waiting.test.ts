@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { FRESH_NOTE_MS, promptPending } from '../src/terminal/sessions.ts';
@@ -69,4 +69,13 @@ test("a room's request for Claude's computer-use tool is turned down with peekab
   assert.ok(!existsSync(join(data, 'waiting', `${SID}.json`)), 'nothing left waiting on the owner');
   assert.equal(run('/Users/x/Dev/not-a-room'), '', "the owner's own sessions get the normal prompt");
   assert.equal(run(room, 'Bash'), '', 'other prompts show as normal');
+});
+
+test('two prompts between two looks are both kept for the repeat watch', () => {
+  const data = mkdtempSync(join(tmpdir(), 'cm-wait-'));
+  for (const command of ['git push', 'git push']) {
+    execFileSync(process.execPath, [HOOK], { input: JSON.stringify({ session_id: SID, tool_name: 'Bash', tool_input: { command }, cwd: '/Users/x/Dev/proj' }), env: { ...process.env, CM_DATA_DIR: data } });
+  }
+  const rows = readFileSync(join(data, 'waiting', 'prompts.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l) as { id: string });
+  assert.deepEqual(rows.map((r) => r.id), [SID, SID]);
 });
