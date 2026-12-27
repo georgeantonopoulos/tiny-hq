@@ -61,7 +61,10 @@ if (!existsSync(TOKEN_PATH)) {
 }
 const token = readFileSync(TOKEN_PATH, 'utf8').trim();
 const pairing = process.argv[2] === 'pair';
-const r = await fetch(`${base}/api/login-code${pairing ? '?for=pairing' : ''}`, { method: 'POST', headers: { authorization: `Bearer ${token}` } });
+// --hours N: a pairing link that lasts up to a day, for one sent by email (still once, only on the owner's Tailscale).
+const hoursAt = process.argv.indexOf('--hours');
+const hours = hoursAt > 0 ? Math.min(24, Math.max(0, Number(process.argv[hoursAt + 1]) || 0)) : 0;
+const r = await fetch(`${base}/api/login-code${pairing ? `?for=pairing${hours ? `&hours=${hours}` : ''}` : ''}`, { method: 'POST', headers: { authorization: `Bearer ${token}` } });
 if (!r.ok) {
   console.error(`Couldn't get a sign-in code (${r.status}).`);
   process.exit(1);
@@ -75,7 +78,7 @@ if (pairing) {
     process.exit(1);
   }
   // https only: Tailscale serves the page with its own certificate.
-  console.log(`Open this on the phone within 10 minutes (works once, only on your Tailscale):\nhttps://${remote.host}/#code=${code}`);
+  console.log(`Open this on the device within ${hours ? `${hours} hours` : '10 minutes'} (works once, only on your Tailscale):\nhttps://${remote.host}/#code=${code}`);
   process.exit(0);
 }
 execFile('open', [`${base}/#code=${code}`], (err) => {

@@ -263,3 +263,15 @@ export function validFlair(x: unknown): Flair | undefined {
   if (typeof o.lighting === 'string' && HEX.test(o.lighting)) f.lighting = o.lighting.toLowerCase();
   return f;
 }
+
+/**
+ * The order props take their spots in. In a full room the last ones are left out, so the walking
+ * helper goes first, then props that open a page (a game a child taps), then the rest as listed.
+ * A walker is never tappable, so a walker's page doesn't count.
+ */
+export function propOrder(props: Pick<Prop, 'walks' | 'opens'>[]): number[] {
+  const all = props.map((_, i) => i);
+  const walks = props.findIndex((p) => p.walks);
+  const pages = all.filter((i) => i !== walks && !!props[i]!.opens);
+  return [...(walks < 0 ? [] : [walks]), ...pages, ...all.filter((i) => i !== walks && !props[i]!.opens)];
+}

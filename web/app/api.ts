@@ -27,6 +27,10 @@ export function forgetToken(): void {
   store().removeItem(KEY);
 }
 
+// Only Tiny HQ's own "this key is unknown" (401) is an AuthError. A 403 over Tailscale means the
+// request reached the Mac without the owner's Tailscale name on it (a laptop waking up, a VPN in the
+// way): a passing fault, so the page keeps its key and tries again (one such answer used to wipe
+// the MacBook's key and it had to be paired again, three times in a month).
 export class AuthError extends Error {}
 
 export class Api {
@@ -46,13 +50,13 @@ export class Api {
     }
   }
 
-  // A prop's page from a room's own folder, as text for a sealed frame (web/app/room-page.ts).
-  async roomPage(folder: string, n: number): Promise<{ name: string; html: string } | undefined> {
+  // A prop's page from a room's own folder: its name and the signed link the sealed frame loads (web/app/room-page.ts).
+  async roomPage(folder: string, n: number): Promise<{ name: string; url: string } | undefined> {
     try {
       const r = await fetch(`/api/room-page?room=${encodeURIComponent(folder)}&n=${n}`, { headers: this.headers() });
       if (!r.ok) return undefined;
-      const j = (await r.json()) as { name?: unknown; html?: unknown };
-      return typeof j.html === 'string' ? { name: typeof j.name === 'string' ? j.name : '', html: j.html } : undefined;
+      const j = (await r.json()) as { name?: unknown; url?: unknown };
+      return typeof j.url === 'string' && j.url.startsWith('/room-page?') ? { name: typeof j.name === 'string' ? j.name : '', url: j.url } : undefined;
     } catch {
       return undefined;
     }
@@ -101,7 +105,7 @@ export class Api {
 
   async floor(refresh = false): Promise<Floor> {
     const r = await fetch(`/api/floor${refresh ? '?refresh=1' : ''}`, { headers: this.headers() });
-    if (r.status === 401 || r.status === 403) throw new AuthError(`floor: ${r.status}`);
+    if (r.status === 401) throw new AuthError(`floor: ${r.status}`);
     if (!r.ok) throw new Error(`floor: ${r.status}`);
     return (await r.json()) as Floor;
   }
@@ -214,7 +218,7 @@ export class Api {
   // ...and the last thing each said (the manager's speech bubble).
   async sessions(): Promise<{ sessions: Record<string, 'busy' | 'idle'>; models: Record<string, string>; said: Record<string, { text: string; at: string; to?: string; images?: number }>; waiting: Record<string, { kind: string; text: string }>; asks: Record<string, { id: string; question: string; more?: number; options?: string[]; tried?: string; password?: boolean; post?: string; target?: string; media?: string; still?: string; deploy?: { changes: string; proven: string; commits: string[] }; held?: number }>; lastDone?: number; deskUnread: number; coffee?: { at: number; who: { id: string; name: string; line: string }[] }; pingpong?: { at: number; players?: string[] }; build?: string }> {
     const r = await fetch('/api/sessions', { headers: this.headers() });
-    if (r.status === 401 || r.status === 403) throw new AuthError(`sessions: ${r.status}`);
+    if (r.status === 401) throw new AuthError(`sessions: ${r.status}`);
     if (!r.ok) throw new Error(`sessions: ${r.status}`); // the page keeps what it last knew
     const body = (await r.json()) as { sessions: Record<string, 'busy' | 'idle'>; models?: Record<string, string>; said?: Record<string, { text: string; at: string; to?: string; images?: number }>; waiting?: Record<string, { kind: string; text: string }>; asks?: Record<string, { id: string; question: string; more?: number; options?: string[]; tried?: string; password?: boolean; post?: string; target?: string; media?: string; still?: string }>; lastDone?: number; deskUnread?: number; coffee?: { at: number; who: { id: string; name: string; line: string }[] }; pingpong?: { at: number; players?: string[] }; build?: string };
     return { sessions: body.sessions, models: body.models ?? {}, said: body.said ?? {}, waiting: body.waiting ?? {}, asks: body.asks ?? {}, ...(body.lastDone ? { lastDone: body.lastDone } : {}), deskUnread: body.deskUnread ?? 0, ...(body.coffee ? { coffee: body.coffee } : {}), ...(body.pingpong ? { pingpong: body.pingpong } : {}), ...(body.build ? { build: body.build } : {}) };

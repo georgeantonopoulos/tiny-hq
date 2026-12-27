@@ -3,9 +3,9 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, symlinkSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { validFlair, validOpens, type Flair } from '../web/app/flair-kit.ts';
-import { roomPage } from '../src/office/room-page.ts';
-import { acceptSaved, loadSaved, withStorage } from '../web/app/room-page.ts';
+import { propOrder, validFlair, validOpens, type Flair } from '../web/app/flair-kit.ts';
+import { ROOM_PAGE_CSP, roomPage, roomPageLink, roomPageLinkValid, withStorage } from '../src/office/room-page.ts';
+import { acceptSaved, loadSaved } from '../web/app/room-page.ts';
 
 test('opens takes only a plain .html path inside the room', () => {
   for (const ok of ['games/play-with-puppy.html', 'index.html', 'a/b-c/d_e.f.html']) assert.equal(validOpens(ok), true, ok);
@@ -52,12 +52,38 @@ test('a link out of the room is refused', () => {
 });
 
 test('saved data goes in front of the page scripts and only string maps come back', () => {
-  const html = withStorage('<!doctype html><html><head><title>x</title></head><body><script>1</script></body></html>', { zbCr: '5' });
-  assert.ok(html.indexOf('"zbCr":"5"') < html.indexOf('<title>'));
-  assert.ok(!withStorage('<head></head>', { a: '</script><script>' }).includes('</script><script>'));
+  const html = withStorage('<!doctype html><html><head><title>x</title></head><body><script>1</script></body></html>');
+  assert.ok(html.indexOf('location.hash') < html.indexOf('<title>'));
   assert.deepEqual(acceptSaved({ roomPageSave: { zbCr: '7' } }), { zbCr: '7' });
   assert.equal(acceptSaved({ roomPageSave: { a: 1 } }), undefined);
   assert.equal(acceptSaved({ roomPageSave: { a: 'x'.repeat(70_000) } }), undefined);
   assert.deepEqual(loadSaved({ getItem: () => '{"a":"1","b":2}' }, 'k'), { a: '1' });
   assert.deepEqual(loadSaved({ getItem: () => 'nope' }, 'k'), {});
+});
+
+test('a page loads only by a signed link, at its own address, with scripts allowed but sealed off', () => {
+  const link = roomPageLink('secret', '/r', 4, 1_000);
+  const u = new URL(link, 'http://x');
+  assert.equal(u.pathname, '/room-page');
+  const ok = (room: string, n: number, k = u.searchParams.get('k'), now = 2_000) => roomPageLinkValid('secret', room, n, u.searchParams.get('e'), k, now);
+  assert.equal(ok('/r', 4), true);
+  assert.equal(ok('/r', 5), false);
+  assert.equal(ok('/other', 4), false);
+  assert.equal(ok('/r', 4, '0'.repeat(32)), false);
+  assert.equal(ok('/r', 4, undefined, 13 * 3_600_000), false);
+  assert.match(ROOM_PAGE_CSP, /^sandbox allow-scripts;/);
+  assert.match(ROOM_PAGE_CSP, /script-src 'unsafe-inline'/);
+  assert.doesNotMatch(ROOM_PAGE_CSP, /allow-same-origin|connect-src/);
+  // Never pasted into Tiny HQ page, where Tiny HQ's own script rule would block its scripts.
+  const panel = readFileSync(new URL('../web/app/room-page.ts', import.meta.url), 'utf8');
+  assert.doesNotMatch(panel, /srcdoc/);
+  const server = readFileSync(new URL('../src/daemon/server.ts', import.meta.url), 'utf8');
+  assert.ok(server.indexOf("url.pathname === '/room-page'") < server.indexOf('const auth = req.headers.authorization'));
+});
+
+test('in a full room a prop that opens a page keeps its spot over plain ones', () => {
+  assert.deepEqual(propOrder([{}, { opens: 'a.html' }, { walks: true }, {}, { opens: 'b.html' }]), [2, 1, 4, 0, 3]);
+  assert.deepEqual(propOrder([{}, {}]), [0, 1]);
+  const flair = readFileSync(new URL('../web/app/flair.ts', import.meta.url), 'utf8');
+  assert.match(flair, /const order = propOrder\(f\.props\)/);
 });

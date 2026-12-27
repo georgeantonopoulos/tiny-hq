@@ -1,9 +1,10 @@
 // A prop's page, open over the floor.
-// The page comes from the room's own folder as text and runs in a sealed frame: scripts yes, but no
-// access to Tiny HQ's page, its address or its storage (the sandbox leaves out same-origin). A
-// sealed page has no storage of its own, so a small stand-in for localStorage is put in front of
-// its scripts: it starts with what the page saved last time and sends each change out here, where
-// it's kept under Tiny HQ's address, one entry per room and prop.
+// The page loads from its own signed address (src/office/room-page.ts) in a sealed frame: scripts yes,
+// but no access to Tiny HQ's page, its address or its storage (the sandbox leaves out same-origin).
+// It can't sit in Tiny HQ's page as text, since its own script rule would then block the game's
+// scripts. A sealed page has no storage of its own, so Tiny HQ puts a stand-in for localStorage in
+// front of its scripts: it starts with what the page saved last time, passed in the link's #fragment,
+// and sends each change out here, where it's kept under Tiny HQ's address, one entry per room and prop.
 
 const MAX_SAVED = 64 * 1024;
 
@@ -32,32 +33,14 @@ export function acceptSaved(data: unknown): Record<string, string> | undefined {
   return json.length <= MAX_SAVED ? (v as Record<string, string>) : undefined;
 }
 
-/** The page with the storage stand-in put first, so its own scripts find localStorage already there. */
-export function withStorage(html: string, saved: Record<string, string>): string {
-  const data = JSON.stringify(saved).replace(/</g, '\\u003c');
-  const shim = `<script>(function(){var d=${data};function send(){try{parent.postMessage({roomPageSave:d},'*')}catch(e){}}
-var s={getItem:function(k){k=String(k);return Object.prototype.hasOwnProperty.call(d,k)?d[k]:null},setItem:function(k,v){d[String(k)]=String(v);send()},
-removeItem:function(k){delete d[String(k)];send()},clear:function(){d={};send()},key:function(i){return Object.keys(d)[i]||null}};
-Object.defineProperty(s,'length',{get:function(){return Object.keys(d).length}});
-var p=new Proxy(s,{get:function(t,k){if(k in t)return t[k];return typeof k==='string'?t.getItem(k)===null?undefined:t.getItem(k):undefined},
-set:function(t,k,v){if(k in t)return false;t.setItem(k,v);return true},deleteProperty:function(t,k){t.removeItem(k);return true},
-has:function(t,k){return k in t||Object.prototype.hasOwnProperty.call(d,k)},ownKeys:function(){return Object.keys(d)},
-getOwnPropertyDescriptor:function(t,k){return Object.prototype.hasOwnProperty.call(d,k)?{value:d[k],enumerable:true,configurable:true,writable:true}:undefined}});
-try{Object.defineProperty(window,'localStorage',{value:p,configurable:true})}catch(e){}})();</script>`;
-  const head = /<head[^>]*>/i.exec(html);
-  if (head) return html.slice(0, head.index + head[0].length) + shim + html.slice(head.index + head[0].length);
-  const doc = /<!doctype[^>]*>/i.exec(html);
-  return doc ? html.slice(0, doc.index + doc[0].length) + shim + html.slice(doc.index + doc[0].length) : shim + html;
-}
-
 export class RoomPage {
   private readonly el: HTMLDivElement;
   private readonly title: HTMLHeadingElement;
   private frame: HTMLIFrameElement | undefined;
   private key = '';
-  private readonly load: (folder: string, n: number) => Promise<{ name: string; html: string } | undefined>;
+  private readonly load: (folder: string, n: number) => Promise<{ name: string; url: string } | undefined>;
 
-  constructor(load: (folder: string, n: number) => Promise<{ name: string; html: string } | undefined>) {
+  constructor(load: (folder: string, n: number) => Promise<{ name: string; url: string } | undefined>) {
     this.load = load;
     this.el = document.createElement('div');
     this.el.className = 'room-page hidden';
@@ -102,7 +85,7 @@ export class RoomPage {
     f.setAttribute('sandbox', 'allow-scripts');
     f.setAttribute('referrerpolicy', 'no-referrer');
     f.title = page.name || name;
-    f.srcdoc = withStorage(page.html, loadSaved(localStorage, this.key));
+    f.src = `${page.url}#${encodeURIComponent(JSON.stringify(loadSaved(localStorage, this.key)))}`;
     this.frame = f;
     this.el.querySelector('.room-page-box')!.append(f);
     this.el.classList.remove('hidden');

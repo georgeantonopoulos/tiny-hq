@@ -3,7 +3,7 @@
 // room's wall side, its motto plaque, and one ambient effect, all quiet and looping. Room-local
 // coordinates; the room's container holds it above the floor and below the people.
 
-import { EMBLEM_SIZE, hasTheme, MURAL_H, MURAL_W, PROP_SIZE, type Flair, type FloorPattern, type Prop, type PropPlace, type WallPattern } from './flair-kit.ts';
+import { EMBLEM_SIZE, hasTheme, propOrder, MURAL_H, MURAL_W, PROP_SIZE, type Flair, type FloorPattern, type Prop, type PropPlace, type WallPattern } from './flair-kit.ts';
 import { TILE, desksIn } from './furniture.ts';
 
 type Container = import('pixi.js').Container;
@@ -309,9 +309,9 @@ export function drawFlair(
   // The props, 3x (big ones 4x), each with a soft shadow, looping on its own beat.
   if (hasTheme(f) && f.props?.length) {
     const fixed = [...room.avoid, ...(room.mural && f.mural ? [room.mural] : []), ...(spot ? [spot] : [])];
-    // The walking helper gets its spot first: in a full room the last props are the ones left out.
+    // The walking helper, then props that open a page, get their spots first: in a full room the last are left out.
     const walks = f.props.findIndex((p) => p.walks);
-    const order = walks < 0 ? f.props.map((_, i) => i) : [walks, ...f.props.map((_, i) => i).filter((i) => i !== walks)];
+    const order = propOrder(f.props);
     const placed = propSpots(room, fixed, order.map((i) => f.props![i]!.place), order.map((i) => !!f.props![i]!.big));
     const spots: (Rect | undefined)[] = [];
     order.forEach((i, k) => (spots[i] = placed[k]));

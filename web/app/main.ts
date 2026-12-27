@@ -485,12 +485,20 @@ function noteOuting(kind: Outing, at = Date.now()): void {
   }
 }
 
+// Over Tailscale the page never throws its key away: it is replaced only by a new pairing link, so
+// a refusal or an unreachable Mac (asleep, VPN, office restarting) ends in a reload that tries
+// again, not in a device that has to be paired again.
+let retrying = false;
 function fail(err: unknown): void {
   const msg = String((err as Error)?.message ?? err);
   $('status').textContent = `Something went wrong: ${msg}`;
   if (err instanceof AuthError) {
-    forgetToken();
+    if (!isRemote()) forgetToken();
     showLocked();
+  }
+  if (isRemote() && !retrying) {
+    retrying = true;
+    setTimeout(() => location.reload(), err instanceof AuthError ? 60_000 : 15_000);
   }
 }
 
