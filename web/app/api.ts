@@ -30,7 +30,7 @@ export function forgetToken(): void {
 // Only Tiny HQ's own "this key is unknown" (401) is an AuthError. A 403 over Tailscale means the
 // request reached the Mac without the owner's Tailscale name on it (a laptop waking up, a VPN in the
 // way): a passing fault, so the page keeps its key and tries again (one such answer used to wipe
-// the MacBook's key and it had to be paired again, three times in a month).
+// a device's key, and it had to be paired again).
 export class AuthError extends Error {}
 
 export class Api {

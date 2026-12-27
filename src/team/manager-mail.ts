@@ -13,6 +13,8 @@ export const MANAGER_MAIL = {
   jobDoneCheck: 'manager',
   // The owner typed a goal in a room's chat and Tiny HQ opened a task for it: your manager keeps track.
   roomGoal: 'manager',
+  // The same kind of button or permission prompt reached the owner twice in 7 days (src/team/repeat-asks.ts): your manager removes the routine.
+  repeatAsk: 'manager',
   // Claude's sign-in ends within 2 days (src/team/signin.ts).
   signinEnding: 'manager',
   // The 5-hour guard stopped rooms to keep the owner's 5-hour window from running out (src/team/five-hour.ts);

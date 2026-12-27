@@ -4,6 +4,7 @@
 // tick (every minute, see TICK_STEPS) runs the timetable, jobs, evening note and the office's own
 // checks, typing into sessions only for those.
 
+import { askKind, promptKind, noteReaches, loadRepeat, saveRepeat, repeatPath, repeatLine, REPEAT_WINDOW_MS, type Reach } from '../team/repeat-asks.ts';
 import { launchLink, linksForPage } from '../office/quick-links.ts';
 import { stillOf } from '../team/stills.ts';
 import { listTimeAfter, visibleAsks } from '../team/ask-list.ts';
@@ -1585,6 +1586,38 @@ async function toManager(kind: Mail, line: string, opts: { folder?: string } = {
   console.log(`manager mail: ${kind} not sent (nobody needs it): ${line.slice(0, 120)}`);
 }
 
+// The repeat-button watch (src/team/repeat-asks.ts; : every button from a
+// room and every permission prompt in a room is filed by kind; a second of the same kind within 7
+// days goes to your manager once, who removes the routine from the owner's plate. No tokens.
+const REPEAT = repeatPath(MANAGER_NOTES_DIR);
+async function repeatWatch(): Promise<void> {
+  const now = Date.now();
+  const fresh: Reach[] = [];
+  for (const a of loadAsks(ASKS)) {
+    if (a.askedFor || worksIn(a.folder, MANAGER_DIR)) continue;
+    const kind = askKind(a);
+    if (kind) fresh.push({ id: a.id, at: a.createdAt, kind, room: roomName(a.folder), what: a.question });
+  }
+  const waiting = join(DATA_DIR, 'waiting');
+  for (const f of existsSync(waiting) ? readdirSync(waiting).filter((x) => x.endsWith('.json')) : []) {
+    try {
+      const row = JSON.parse(readFileSync(join(waiting, f), 'utf8')) as { at: number; tool: string; what: string; cwd: string };
+      if (now - row.at > REPEAT_WINDOW_MS || !row.cwd || worksIn(row.cwd, MANAGER_DIR)) continue;
+      const room = (floors.latest()?.rooms ?? []).find((r) => r.kind === 'project' && r.project && worksIn(row.cwd, r.project.path));
+      const kind = room && promptKind(row);
+      if (kind) fresh.push({ id: `p:${f}:${row.at}`, at: row.at, kind, room: room.name, what: `${row.tool}: ${row.what}` });
+    } catch {
+      /* a note being written is read next tick */
+    }
+  }
+  const { state, repeats } = noteReaches(loadRepeat(REPEAT), fresh, now);
+  saveRepeat(REPEAT, state);
+  for (const r of repeats) {
+    console.log(`repeat watch: ${r.kind} x${r.reaches.length}`);
+    await toManager('repeatAsk', repeatLine(r.kind, r.reaches));
+  }
+}
+
 // The owner's words, captured each tick (src/team/owner-words.ts): their lines in every room's chat
 // and your manager's, word for word, and when each room last changed something. Their typing in a room
 // joins its open job or opens the room's own task (src/team/work-check.ts).
@@ -2491,6 +2524,7 @@ server.listen(port, '127.0.0.1', () => {
       ['5-hour guard', fiveHourGuard],
       ['jobs', runJobs],
       ['asks log', logAsks],
+      ['repeat watch', repeatWatch],
       ['evening note', runEvening],
       ['answered in chat', clearAnsweredInChat],
       ['spare sessions', retireExtraRoomSessions],
