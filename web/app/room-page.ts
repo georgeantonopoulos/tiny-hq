@@ -38,6 +38,7 @@ export class RoomPage {
   private readonly title: HTMLHeadingElement;
   private frame: HTMLIFrameElement | undefined;
   private key = '';
+  private turn = 0; // only the newest open may mount its page, and Close cancels one still loading
   private readonly load: (folder: string, n: number) => Promise<{ name: string; url: string } | undefined>;
 
   constructor(load: (folder: string, n: number) => Promise<{ name: string; url: string } | undefined>) {
@@ -76,8 +77,9 @@ export class RoomPage {
 
   async open(folder: string, n: number, name: string): Promise<void> {
     this.close();
+    const turn = this.turn;
     const page = await this.load(folder, n);
-    if (!page) return;
+    if (!page || turn !== this.turn) return;
     this.key = savedKey(folder, n);
     this.title.textContent = page.name || name;
     const f = document.createElement('iframe');
@@ -93,6 +95,7 @@ export class RoomPage {
   }
 
   close(): void {
+    this.turn++;
     this.frame?.remove();
     this.frame = undefined;
     this.el.classList.add('hidden');

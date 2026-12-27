@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { propOrder, validFlair, validOpens, type Flair } from '../web/app/flair-kit.ts';
 import { ROOM_PAGE_CSP, roomPage, roomPageLink, roomPageLinkValid, withStorage } from '../src/office/room-page.ts';
-import { acceptSaved, loadSaved } from '../web/app/room-page.ts';
+import { acceptSaved, loadSaved, RoomPage } from '../web/app/room-page.ts';
 
 test('opens takes only a plain .html path inside the room', () => {
   for (const ok of ['games/play-with-puppy.html', 'index.html', 'a/b-c/d_e.f.html']) assert.equal(validOpens(ok), true, ok);
@@ -94,4 +94,33 @@ test('a page can list what it saved', () => {
   new Function('window', 'location', 'parent', script)(win, { hash: '#' + encodeURIComponent('{"best":"7"}') }, { postMessage() {} });
   assert.deepEqual(Object.keys(win.localStorage!), ['best']);
   assert.equal(win.localStorage!.length, 1);
+});
+
+test('two quick opens mount one page, and Close cancels one still loading', async () => {
+  const frames: unknown[] = [];
+  const node = (): any => {
+    const n: any = { classList: { add() {}, remove() {} }, setAttribute() {}, addEventListener() {}, focus() {}, querySelector: () => n };
+    n.append = (...kids: any[]) => kids.forEach((k) => k.isFrame && frames.push(k));
+    n.remove = () => { const i = frames.indexOf(n); if (i >= 0) frames.splice(i, 1); };
+    return n;
+  };
+  const g = globalThis as any;
+  g.document = { body: node(), createElement: (tag: string) => Object.assign(node(), { isFrame: tag === 'iframe' }) };
+  g.window = { addEventListener() {} };
+  const was = Object.getOwnPropertyDescriptor(g, 'localStorage');
+  Object.defineProperty(g, 'localStorage', { value: { getItem: () => null }, configurable: true });
+  try {
+    const panel = new RoomPage(async () => ({ name: 'pup', url: '/p' }));
+    await Promise.all([panel.open('/r', 0, 'pup'), panel.open('/r', 0, 'pup')]);
+    assert.equal(frames.length, 1);
+    const loading = panel.open('/r', 0, 'pup');
+    panel.close();
+    await loading;
+    assert.equal(frames.length, 0);
+  } finally {
+    delete g.document;
+    delete g.window;
+    if (was) Object.defineProperty(g, 'localStorage', was);
+    else delete g.localStorage;
+  }
 });
