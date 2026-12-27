@@ -40,6 +40,7 @@ export class RoomLight {
     this.#name.position.set(o.label.x, o.label.y);
     o.label.position.set(0, 0);
     this.#name.addChild(this.#plate, o.label);
+    this.#light.eventMode = this.#frame.eventMode = 'none'; // lit over the props: never takes their taps
     o.room.addChild(this.#light, this.#name, ...o.small, this.#frame);
   }
 

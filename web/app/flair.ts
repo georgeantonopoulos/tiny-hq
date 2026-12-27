@@ -370,7 +370,7 @@ export function drawFlair(
 
   return {
     c,
-    ...(walker ? { walker } : {}),
+    ...extra,
     tick(dt, t) {
       for (const k of ticks) k(dt);
       if (!f.ambient) return;
