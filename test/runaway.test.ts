@@ -139,3 +139,15 @@ test('only a command that starts a program counts, whatever it quotes or puts in
   ])
     assert.ok(!startsProgram(c, 'PlayBox'), c);
 });
+
+test('owner: the latest launch wins, not the room that was busy last', () => {
+  const now = 100 * 3600_000;
+  const line = (hoursAgo: number, command: string) => JSON.stringify({ timestamp: new Date(now - hoursAgo * 3600_000).toISOString(), message: { command } });
+  const rooms = [
+    { s: 'long ago', text: [line(48, 'open -a PlayBox'), line(0, 'ls')].join('\n'), at: now },
+    { s: 'earlier', text: [line(5, 'open -a PlayBox'), line(0, 'ls')].join('\n'), at: now },
+    { s: 'latest', text: line(1, 'open -a PlayBox'), at: now - 3600_000 },
+  ];
+  assert.equal(ownerByMention('PlayBox', rooms, now), 'latest');
+  assert.equal(ownerByMention('PlayBox', rooms.slice(0, 1), now), undefined, 'a launch over a day old says nothing');
+});

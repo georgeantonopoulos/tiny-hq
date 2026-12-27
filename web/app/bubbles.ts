@@ -589,7 +589,8 @@ export class Bubbles {
     const p = this.people.get(id);
     if (!p || this.panel?.id === id) return;
     if (p.blocked) this.onTap(id); // answered in the room itself, as its badge does
-    else if (p.ask) this.openAsk(id);
+    // A question kept for list time gives way to unread news: that's what its chip stands for.
+    else if (p.ask && !(p.ask.held && p.line && !this.isRead(id, p.line.text, p.line.at))) this.openAsk(id);
     else if (p.line) this.openMessage(id);
   }
 

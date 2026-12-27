@@ -183,13 +183,17 @@ const COMMON = new Set(['node', 'python', 'python3', 'java', 'ruby', 'bash', 'de
 export const MENTION_MS = 24 * 60 * 60_000;
 
 // The shell commands a transcript tail holds, unescaped.
-function commandsIn(text: string): string[] {
-  const out: string[] = [];
-  for (const m of text.matchAll(/"command":("(?:[^"\\]|\\.)*")/g)) {
-    try {
-      out.push(JSON.parse(m[1]!) as string);
-    } catch {
-      // the tail was cut mid-character
+// Each command with when it ran: its line's timestamp, else when the transcript last changed.
+function commandsIn(text: string, changed: number): { command: string; at: number }[] {
+  const out: { command: string; at: number }[] = [];
+  for (const line of text.split('\n')) {
+    const at = Date.parse([...line.matchAll(/"timestamp":"([^"]+)"/g)].at(-1)?.[1] ?? '') || changed;
+    for (const m of line.matchAll(/"command":("(?:[^"\\]|\\.)*")/g)) {
+      try {
+        out.push({ command: JSON.parse(m[1]!) as string, at });
+      } catch {
+        // the tail was cut mid-character
+      }
     }
   }
   return out;
@@ -249,8 +253,9 @@ export function startsProgram(command: string, word: string): boolean {
 export function ownerByMention<T>(word: string, sessions: { s: T; text: string; at: number }[], now: number): T | undefined {
   if (word.length < 4 || COMMON.has(word.toLowerCase())) return undefined; // too common to say who
   return sessions
-    .filter((x) => now - x.at <= MENTION_MS && commandsIn(x.text).some((c) => startsProgram(c, word)))
-    .sort((a, b) => b.at - a.at)[0]?.s;
+    .map((x) => ({ s: x.s, started: Math.max(...commandsIn(x.text, x.at).filter((c) => startsProgram(c.command, word)).map((c) => c.at)) }))
+    .filter((x) => now - x.started <= MENTION_MS)
+    .sort((a, b) => b.started - a.started)[0]?.s;
 }
 
 // The word a transcript would use for the program: the app's name, else the file name.
