@@ -413,7 +413,7 @@ export function reportPage(dataDir: string, id: string, now = Date.now(), mark =
   const file = fileOf(dataDir, r);
   if (!file) return undefined;
   if (isHtml(file)) return { html: readFileSync(file, 'utf8'), sandboxed: true };
-  return { html: pageFor(r, renderMarkdown(readFileSync(file, 'utf8'))), sandboxed: false };
+  return { html: thumbnails(pageFor(r, renderMarkdown(readFileSync(file, 'utf8')))), sandboxed: false };
 }
 
 // ---- A signed link to one report, so a plain new tab can open it (no token in a header) ----
@@ -461,6 +461,17 @@ function pageFor(r: DeskEntry, body: string): string {
   const kicker = r.folder ? esc(r.folder.split('/').pop()!) : 'Your desk';
   const byline = [r.from ? `By ${esc(r.from)}` : '', esc(when)].filter(Boolean).join('<span class="dot">·</span>');
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta name="referrer" content="no-referrer"><title>${esc(r.title)}</title><style>:root{--accent:${light};--accent-d:${dark}}${PAGE_CSS}</style></head><body><main><header><p class="kicker"><span>${kicker}</span></p><h1 class="title">${esc(r.title)}</h1><p class="byline">${byline}</p></header><article>${html}</article><footer>Your desk</footer></main></body></html>`;
+}
+
+// On screen each picture is a thumbnail; a click opens it over the whole page, and another click, Esc
+// or the phone's back gesture shuts it. The page may run no scripts, so the browser's own popover does
+// it, and the thumbnail is that popover while shut: each picture is in the page once. The PDF keeps its
+// pictures full size.
+export function thumbnails(page: string): string {
+  let n = 0;
+  return page
+    .replace(/<figure(?: class="hero")?><img /g, () => `<figure class="shot"><div class="slot"><div class="zoom" popover id="pic${++n}"><button type="button" popovertarget="pic${n}" title="Enlarge or shrink"><img `)
+    .replace(/ loading="lazy">(?:<figcaption>([\s\S]*?)<\/figcaption>)?<\/figure>/g, (_, cap?: string) => ` loading="lazy"></button>${cap ? `<p class="cap">${cap}</p>` : ''}</div></div>${cap ? `<figcaption>${cap}</figcaption>` : ''}</figure>`);
 }
 
 const PAGE_CSS = `
@@ -532,10 +543,30 @@ td.num{font-weight:650}
 .tile .ti{font-size:34px;line-height:1}
 .tile .tl{font-size:12px;letter-spacing:.1em;text-transform:uppercase;color:var(--soft);font-weight:700}
 .tile .tt{font-size:18px;font-weight:600;line-height:1.35}
+figure.shot{display:flex;flex-wrap:wrap;gap:12px 20px;align-items:flex-start;max-width:760px;margin:22px auto}
+.shot .slot{flex:0 0 min(100%,300px);aspect-ratio:16/10}
+.shot figcaption{flex:1 1 220px;max-width:none;margin:0;font-size:14.5px}
+.gallery:has(.shot){grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:18px;max-width:760px;margin:22px auto}
+.gallery .shot{display:block;margin:0}
+.gallery .shot figcaption{margin-top:10px}
+.zoom{display:block;position:static;width:100%;height:100%;max-width:none;max-height:none;margin:0;padding:0;border:0;background:none;color:inherit;overflow:visible}
+.zoom button{display:block;width:100%;height:100%;margin:0;padding:0;border:0;background:none;border-radius:10px;cursor:zoom-in}
+.zoom button:focus-visible{outline:3px solid var(--a);outline-offset:3px}
+.zoom img{width:100%;height:100%;object-fit:cover;object-position:top;border-radius:10px;border:1px solid var(--line);box-shadow:0 6px 18px -10px rgba(0,0,0,.35)}
+.zoom .cap{display:none}
+.zoom:popover-open{display:flex;flex-direction:column;position:fixed;inset:0;width:100%;height:100%;background:#0d0e11;color:#ecebe7;overflow:auto;overscroll-behavior:contain}
+.zoom:popover-open button{flex:1 0 auto;height:auto;border-radius:0;cursor:zoom-out}
+.zoom:popover-open button:focus-visible{outline-offset:-3px}
+.zoom:popover-open button::after{content:"×";position:fixed;top:12px;right:12px;width:44px;height:44px;border-radius:50%;background:rgba(0,0,0,.65);color:#fff;font:28px/42px system-ui;text-align:center}
+.zoom:popover-open img{width:auto;height:auto;min-width:min(100%,640px);max-width:100%;margin:0 auto;border:0;border-radius:0;background:none;box-shadow:none}
+.zoom:popover-open .cap{display:block;margin:0;padding:12px 20px max(14px,env(safe-area-inset-bottom));text-align:center;font-size:15px;line-height:1.45}
+.zoom .cap a{color:inherit}
+.zoom .cap code{color:inherit;background:rgba(255,255,255,.16)}
 details{margin:28px auto;border:1px solid var(--line);border-radius:14px;padding:4px 18px;background:var(--paper)}
 summary{cursor:pointer;padding:12px 0;font-weight:650;color:var(--a)}
 footer{max-width:760px;margin:72px auto 0;padding-top:18px;border-top:1px solid var(--line);color:var(--soft);font-size:12px;letter-spacing:.14em;text-transform:uppercase}
-@media (max-width:600px){body{font-size:16.5px}main{padding:18px 16px 48px}header{padding:10px 0 18px}figure img{border-radius:12px}figure{margin:28px auto}.stats{grid-template-columns:1fr 1fr;gap:10px}.stat{padding:14px}.bar{grid-template-columns:1fr auto}.bar .track{grid-column:1/-1;order:3}}
+@media (max-width:600px){body{font-size:16.5px}main{padding:18px 16px 48px}header{padding:10px 0 18px}figure img{border-radius:12px}figure{margin:28px auto}.stats{grid-template-columns:1fr 1fr;gap:10px}.stat{padding:14px}.bar{grid-template-columns:1fr auto}.bar .track{grid-column:1/-1;order:3}.gallery:has(.shot){grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:14px}}
+@media print{figure.shot{display:block}.shot .slot{aspect-ratio:auto}.zoom,.zoom button,.zoom img{height:auto}}
 @media print{body{background:#fff}main{max-width:none;padding:0}figure img{box-shadow:none}}
 `;
 
