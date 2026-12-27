@@ -63,11 +63,12 @@ body {
 .usage { display: flex; flex-direction: column; gap: 2px; font-size: 12px; color: var(--muted); }
 .usage .meter { display: flex; align-items: center; gap: 10px; white-space: nowrap; }
 .usage .meter.stale { opacity: 0.55; }
-.usage .meter .guard { color: #f0b429; font-weight: 600; max-width: 34ch; overflow: hidden; text-overflow: ellipsis; }
+.usage .meter .guard { color: #f0b429; font-weight: 600; max-width: 52ch; overflow: hidden; text-overflow: ellipsis; }
 .usage strong { color: var(--text); width: 46px; }
 .usage .gauge { display: inline-flex; align-items: center; gap: 4px; }
 .usage .gauge b { color: var(--text); font-weight: 600; min-width: 30px; text-align: right; }
-.usage .gauge small { font-size: 11px; }
+.usage .gauge small { font-size: 11px; font-variant-numeric: tabular-nums; }
+.usage .gauge:first-of-type small { min-width: 90px; } /* the week columns line up whatever the reset time says */
 .usage .bar { width: 46px; height: 6px; border-radius: 3px; background: var(--line); overflow: hidden; }
 .usage .bar span { display: block; height: 100%; background: var(--ok); }
 .usage .bar.mid span { background: var(--accent); }
@@ -282,6 +283,27 @@ button.ghost:hover { color: var(--text); }
 
 /* The office map handles its own pinch and pan; the rest of the page keeps the browser's own zoom. */
 .floor canvas { touch-action: none; }
+
+/* Laptops: "who needs you" keeps its names. The note about what is held goes under the Claude row
+   in full, Re-scan becomes its icon, and nothing in the bar is squeezed out of shape. */
+.brand, .topnav, .mic, .kids-btn, #refresh { flex: none; white-space: nowrap; }
+@media (min-width: 601px) and (max-width: 1800px) {
+  .topbar { gap: 12px; padding-block: 8px; }
+  .usage { flex: none; gap: 0; }
+  .usage .meter { flex-wrap: wrap; row-gap: 0; }
+  .usage .meter .guard { flex-basis: 100%; width: 0; max-width: none; padding-left: 56px; font-size: 11px; }
+  .usage .bar { width: 34px; }
+  .topbar #refresh { width: 32px; height: 32px; padding: 0; border-radius: 50%; font-size: 0; }
+  .topbar #refresh::before { content: "\21bb"; font-size: 17px; }
+}
+@media (min-width: 601px) and (max-width: 1340px) {
+  .usage .bar { display: none; }
+  .topbar { gap: 10px; }
+}
+@media (min-width: 601px) and (max-width: 1100px) {
+  .brand { font-size: 0; gap: 0; }
+  .usage .gauge small { display: none; }
+}
 
 /* Phones: the header stays one line. */
 @media (max-width: 600px) {
