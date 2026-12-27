@@ -3,7 +3,7 @@
 // room's wall side, its motto plaque, and one ambient effect, all quiet and looping. Room-local
 // coordinates; the room's container holds it above the floor and below the people.
 
-import { EMBLEM_SIZE, hasTheme, MURAL_H, MURAL_W, PROP_SIZE, type Flair, type FloorPattern, type Prop, type PropPlace, type WallPattern } from './flair-kit.ts';
+import { EMBLEM_SIZE, hasTheme, propOrder, MURAL_H, MURAL_W, PROP_SIZE, type Flair, type FloorPattern, type Prop, type PropPlace, type WallPattern } from './flair-kit.ts';
 import { TILE, desksIn } from './furniture.ts';
 
 type Container = import('pixi.js').Container;
@@ -281,6 +281,7 @@ export interface FlairArt {
   c: Container;
   tick(dt: number, t: number): void;
   walker?: { prop: Prop; at: Rect }; // the room's walking helper: not drawn here, Tiny HQ walks it
+  pages?: { n: number; name: string; at: Rect }[]; // props with a page ("opens"); n is the prop's place in the look's list
 }
 
 export function drawFlair(
@@ -292,6 +293,7 @@ export function drawFlair(
   const c = new PIXI.Container();
   c.eventMode = 'none';
   let walker: FlairArt['walker'];
+  const pages: NonNullable<FlairArt['pages']> = [];
 
   // The wall picture, in place of the poster.
   if (f.mural && room.mural) {
@@ -307,9 +309,9 @@ export function drawFlair(
   // The props, 3x (big ones 4x), each with a soft shadow, looping on its own beat.
   if (hasTheme(f) && f.props?.length) {
     const fixed = [...room.avoid, ...(room.mural && f.mural ? [room.mural] : []), ...(spot ? [spot] : [])];
-    // The walking helper gets its spot first: in a full room the last props are the ones left out.
+    // The walking helper, then props that open a page, get their spots first: in a full room the last are left out.
     const walks = f.props.findIndex((p) => p.walks);
-    const order = walks < 0 ? f.props.map((_, i) => i) : [walks, ...f.props.map((_, i) => i).filter((i) => i !== walks)];
+    const order = propOrder(f.props);
     const placed = propSpots(room, fixed, order.map((i) => f.props![i]!.place), order.map((i) => !!f.props![i]!.big));
     const spots: (Rect | undefined)[] = [];
     order.forEach((i, k) => (spots[i] = placed[k]));
@@ -324,10 +326,12 @@ export function drawFlair(
       sh.ellipse(at.x + at.w / 2, at.y + at.h, at.w * 0.4, 4).fill({ color: 0x000000, alpha: 0.18 });
       c.addChild(sh);
       ticks.push(looper(c, p.frames.map((rows) => paint(rows, p.palette, at.x, at.y, at.w / PROP_SIZE)), p.fps));
+      if (p.opens) pages.push({ n: i, name: p.name, at });
     });
   }
 
-  if (!spot) return ticks.length || walker ? { c, tick: (dt) => ticks.forEach((t) => t(dt)), ...(walker ? { walker } : {}) } : undefined;
+  const extra = { ...(walker ? { walker } : {}), ...(pages.length ? { pages } : {}) };
+  if (!spot) return ticks.length || walker ? { c, tick: (dt) => ticks.forEach((t) => t(dt)), ...extra } : undefined;
   const cx = spot.x + FRAME / 2;
   const cy = spot.y + FRAME / 2;
   const colour = f.ambient ? hex(f.ambient.colour) : 0xffffff;

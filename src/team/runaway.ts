@@ -28,6 +28,7 @@ export interface Sample { at: number; cpuSec: number }
 export interface RunawayState {
   sims: Record<string, number>; // booted simulator udid -> when the office first saw it booted
   told: number[]; // pids already reported
+  asked: number[]; // pids whose room was already asked
 }
 
 export const statePath = (dataDir: string) => join(dataDir, 'runaway.json');
@@ -35,9 +36,9 @@ export const statePath = (dataDir: string) => join(dataDir, 'runaway.json');
 export function loadState(dataDir: string): RunawayState {
   try {
     const s = JSON.parse(readFileSync(statePath(dataDir), 'utf8')) as Partial<RunawayState>;
-    return { sims: s.sims ?? {}, told: s.told ?? [] };
+    return { sims: s.sims ?? {}, told: s.told ?? [], asked: s.asked ?? [] };
   } catch {
-    return { sims: {}, told: [] };
+    return { sims: {}, told: [], asked: [] };
   }
 }
 
@@ -81,7 +82,7 @@ export function nameOf(command: string): string {
 // Programs that averaged at least HOG_SHARE of a core over a full window, not yet reported.
 // `samples` keeps each pid's oldest sample still inside the window plus the newest, so the average
 // covers a whole window; a pid that went away is forgotten.
-export function findHogs(procs: Proc[], samples: Map<number, Sample[]>, told: Set<number>, now: number): { proc: Proc; share: number }[] {
+export function findHogs(procs: Proc[], samples: Map<number, Sample[]>, told: Set<number>, now: number, window = HOG_WINDOW_MS): { proc: Proc; share: number }[] {
   const hogs: { proc: Proc; share: number }[] = [];
   const alive = new Set<number>();
   for (const p of procs) {
@@ -90,11 +91,11 @@ export function findHogs(procs: Proc[], samples: Map<number, Sample[]>, told: Se
     const list = samples.get(p.pid) ?? [];
     if (list.length && list[list.length - 1]!.cpuSec > p.cpuSec) list.length = 0; // pid reused
     list.push({ at: now, cpuSec: p.cpuSec });
-    while (list.length > 2 && now - list[1]!.at >= HOG_WINDOW_MS) list.shift();
+    while (list.length > 2 && now - list[1]!.at >= window) list.shift();
     samples.set(p.pid, list);
     const first = list[0]!;
     const span = (now - first.at) / 1000;
-    if (span * 1000 < HOG_WINDOW_MS || told.has(p.pid)) continue;
+    if (span * 1000 < window || told.has(p.pid)) continue;
     const share = (p.cpuSec - first.cpuSec) / span;
     if (share >= HOG_SHARE) hogs.push({ proc: p, share });
   }
@@ -154,3 +155,128 @@ export async function stopSim(udid: string): Promise<boolean> {
 
 export const hogLine = (h: { proc: Proc; share: number }) =>
   `${nameOf(h.proc.command)} (pid ${h.proc.pid}) has used ${Math.round(h.share * 100)}% of a CPU core for the last hour and has been running ${Math.round(h.proc.ageSec / 3600)} h`;
+
+// --- whose is it. The room that started a hot program is
+// asked after ASK_WINDOW_MS, and told to quit it unless it still needs it; the owner's button stays the
+// backstop at HOG_WINDOW_MS.
+export const ASK_WINDOW_MS = 20 * 60_000;
+
+export interface Owner { pid: number; sessionId?: string; cwd: string }
+
+// A program a session started is a child (or grandchild) of the session's own process.
+// A session's own process is never its own hog (a busy session would be told to kill itself).
+export function ownerByParent<T extends { pid?: number }>(pid: number, parents: Map<number, number>, sessions: T[]): T | undefined {
+  if (sessions.some((x) => x.pid === pid)) return undefined;
+  const seen = new Set<number>([pid]);
+  for (let p = parents.get(pid) ?? 0; p > 1 && !seen.has(p); p = parents.get(p) ?? 0) {
+    seen.add(p);
+    const s = sessions.find((x) => x.pid === p);
+    if (s) return s;
+  }
+  return undefined;
+}
+
+// An app opened with `open` hangs off launchd, not the session: the session that last ran a shell command
+// that starts it (within MENTION_MS), just before the process began, owns it: a copy you opened later is
+// yours. Only a command that starts it counts: one that merely names it
+// (pgrep, grep, ls, kill) or chat about it must never get a room told to quit a program you opened yourself.
+const COMMON = new Set(['node', 'python', 'python3', 'java', 'ruby', 'bash', 'deno', 'cargo', 'swift', 'claude', 'codex', 'rustc', 'clang', 'docker', 'ffmpeg', 'make']);
+export const MENTION_MS = 24 * 60 * 60_000;
+// The process must begin this soon after the command: a build can run first in the same line.
+export const LAUNCH_MS = 10 * 60_000;
+const CLOCK_MS = 60_000; // transcript and ps clocks differ a little
+
+// The shell commands a transcript tail holds, unescaped.
+// Each command with when it ran: its line's timestamp, else when the transcript last changed.
+function commandsIn(text: string, changed: number): { command: string; at: number }[] {
+  const out: { command: string; at: number }[] = [];
+  for (const line of text.split('\n')) {
+    const at = Date.parse([...line.matchAll(/"timestamp":"([^"]+)"/g)].at(-1)?.[1] ?? '') || changed;
+    for (const m of line.matchAll(/"command":("(?:[^"\\]|\\.)*")/g)) {
+      try {
+        out.push({ command: JSON.parse(m[1]!) as string, at });
+      } catch {
+        // the tail was cut mid-character
+      }
+    }
+  }
+  return out;
+}
+
+// The simple commands in a shell line, each as its words. Quoted text stays inside its word, so a `|` or
+// `;` in a search pattern starts nothing; heredoc bodies, comments and redirections are left out.
+function simpleCommands(line: string): string[][] {
+  const text = line.replace(/\\\n/g, ' ').replace(/<<-?[ \t]*(["']?)([A-Za-z_]\w*)\1([^\n]*)\n[\s\S]*?(?:\n[ \t]*\2(?![^\n])|$)/g, '$3');
+  const out: string[][] = [[]];
+  let word = '';
+  let has = false;
+  let redirected = false;
+  const push = () => {
+    if (has && !redirected) out[out.length - 1]!.push(word);
+    if (has) redirected = false;
+    word = '';
+    has = false;
+  };
+  for (const m of text.matchAll(/'([^']*)'|"((?:[^"\\]|\\.)*)"|\\(.)|(\d*(?:>>?|<+)(?:&\d|&-)?|&>>?)|([;&|()`\n]+)|([ \t]+)|((?<![^\s;&|()])#[^\n]*)|([^])/g)) {
+    const [, single, double, escaped, redirect, separator, space, comment, plain] = m;
+    if (redirect !== undefined) {
+      if (/^\d+[<>]/.test(redirect)) word = '';
+      push();
+      redirected = !/&[\d-]$/.test(redirect);
+    } else if (separator !== undefined) {
+      push();
+      redirected = false;
+      out.push([]);
+    } else if (space !== undefined) push();
+    else if (comment === undefined) {
+      word += single ?? double ?? escaped ?? plain;
+      has = true;
+    }
+  }
+  push();
+  return out;
+}
+
+// Words that stand before the program a command runs.
+const BEFORE = /^(?:[A-Za-z_]\w*=.*|nohup|exec|time|env|sudo|nice|caffeinate|timeout|then|do|else|if|while|!|\{|\d+(?:\.\d+)?[smhd]?|-.*)$/;
+
+// Does this shell command start the program: `open X.app` or `open -a X`, or running it by name or path.
+export function startsProgram(command: string, word: string): boolean {
+  const is = (x: string) => x.replace(/\/+$/, '').split('/').pop()!.replace(/\.app$/i, '').toLowerCase() === word.toLowerCase();
+  return simpleCommands(command).some((words) => {
+    const at = words.findIndex((x) => !BEFORE.test(x));
+    if (at < 0) return false;
+    const [program, ...args] = words.slice(at);
+    if (program !== 'open') return is(program!);
+    const app = args.indexOf('-a');
+    if (app < 0) return args.some(is);
+    return (args[app + 1] !== undefined && is(args[app + 1]!)) || args.some((x) => /\.app\/?$/i.test(x) && is(x));
+  });
+}
+
+export function ownerByMention<T>(word: string, sessions: { s: T; text: string; at: number }[], now: number, procStart: number): T | undefined {
+  if (word.length < 4 || COMMON.has(word.toLowerCase())) return undefined; // too common to say who
+  return sessions
+    .map((x) => ({ s: x.s, started: Math.max(...commandsIn(x.text, x.at).filter((c) => procStart >= c.at - CLOCK_MS && procStart <= c.at + LAUNCH_MS && startsProgram(c.command, word)).map((c) => c.at)) }))
+    .filter((x) => now - x.started <= MENTION_MS)
+    .sort((a, b) => b.started - a.started)[0]?.s;
+}
+
+// The word a transcript would use for the program: the app's name, else the file name.
+export const searchWord = (command: string): string => nameOf(command).split(' (')[0]!;
+
+export async function parents(): Promise<Map<number, number>> {
+  const m = new Map<number, number>();
+  try {
+    for (const line of (await out('ps', ['-Ao', 'pid=,ppid='], 20_000)).split('\n')) {
+      const [a, b] = line.trim().split(/\s+/).map(Number);
+      if (a && b !== undefined) m.set(a, b);
+    }
+  } catch {
+    // ps failed: no parents known
+  }
+  return m;
+}
+
+export const roomHotLine = (h: { proc: Proc; share: number }) =>
+  `[Tiny HQ: the Mac is running hot] ${nameOf(h.proc.command)} (pid ${h.proc.pid}), which this room started, has used ${Math.round(h.share * 100)}% of a CPU core for the last ${Math.round(ASK_WINDOW_MS / 60_000)} minutes. If you don't need it right now, quit it now (close the app, or kill ${h.proc.pid}) and say so in one line. If you do still need it, say in one line what for and when you'll quit it. Never leave a heavy program running after your test.`;

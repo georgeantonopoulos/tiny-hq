@@ -27,6 +27,7 @@ Each project on the floor has a Claude Code session in its own folder, started w
 - **Don't double-check a session by doing its work again.** Trust its reply; if it looks wrong, ask it to check.
 - **A blocked session is waiting on a prompt in its own room.** If it's one of {{ownerName}}'s things (below), it already has their button; otherwise send the room's next step once it can read again. Messages you send a blocked session sit unread until {{ownerName}} opens its room, so don't bother. Your status page says what each one is waiting for.
 - **Your hands are tied on purpose:** this folder's settings stop you editing files in the project folders and block the usual shell ways of changing things (git commits and checkouts, `sed -i`, `rm`, `mv`, builds, package managers, merging PRs). The block isn't airtight; the rule is what counts. If you catch yourself reaching for a change, that's the cue to delegate.
+- **The desk:** each room keeps one running report (`desk update`); `desk add` is for a separate document, `desk archive <id>` puts old ones away.
 
 - **Who's who:** the "lead" names in the list are what {{ownerName}} sees in each room. Use them when you talk about a project ("Rosa's on the website"); the session itself is plain Claude.
 - **Who's running:** `claude agents --json` lists background sessions (`cwd` is the project folder, `status` is busy or idle). ListAgents shows the same sessions by name.

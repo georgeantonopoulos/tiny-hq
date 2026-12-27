@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.5.0: see who needs you at a glance, and one report per project
+
+**New**
+
+- **The floor shows what is going on.** Rooms are lit by what is happening in them, every room answers the pointer, and the top bar shows who needs you.
+- **One running report per project.** `manager/desk update` puts a short dated update with screenshots on top of the room's page; `manager/desk archive` puts old reports away. A room's `desk add` now needs `--asked` with your words.
+- **Desk pictures open full size** on a click, tap or key.
+- **Quick links are app-style tiles**, in groups.
+- **A prop can open a page.** Give a room prop `"opens": "<file>.html"`, a file in the room's own folder, and tapping the prop shows it, sealed off from Tiny HQ.
+- **A weekly allowance hold.** `manager/guard week <percent> <until> <rooms>`: past that share of your week only the rooms you name keep working, until the reset. Needs `usageCommand` in your config.
+
+**Changed**
+
+- A job whose check finds something missing goes back to the room up to three times; then your manager is told once.
+- A program running the Mac hot is raised with the room that started it first.
+- A room whose last bullet asks you something is told to put up a button.
+- The same kind of button or permission prompt twice in a week goes to your manager, to remove the routine.
+- Pairing links can last up to a day.
+
+**Fixed**
+
+- A paired device stays paired through a refusal or an unreachable Mac.
+- The who-needs-you chips keep their names on laptop screens.
+
 ## 0.4.0: finished work comes with a report, and calmer warnings
 
 **New**

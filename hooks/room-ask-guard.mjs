@@ -122,9 +122,17 @@ export function questionsOwner(reply) {
     .replace(/\*\*/g, '');
   // What follows the question doesn't hide it: options listed under it, a table, a sign-off.
   const lines = plain.split('\n').map((s) => s.trim()).filter(Boolean);
+  // A final bullet that asks ("- **Next step:** publishing needs your yes.") is read before the
+  // trailer rule below drops it.
+  const final = lines[lines.length - 1] ?? '';
   while (lines.length > 1 && TRAILER.test(lines[lines.length - 1])) lines.pop();
+  if (lines[lines.length - 1] !== final && /^(?:[-*+•]|\d+[.)])\s/.test(final) && asksIn(final.replace(/^(?:[-*+•]|\d+[.)])\s+/, ''))) return true;
+  return asksIn(lines.pop() ?? '');
+}
+// The text's last sentence asks him, or says something waits on them.
+function asksIn(text) {
   // A sentence ends at a stop followed by a space ("example.com" is one word).
-  const last = (lines.pop() ?? '').replace(CLOSERS, '').split(/(?<=[.!?])\s+/).pop() ?? '';
+  const last = text.replace(CLOSERS, '').split(/(?<=[.!?])\s+/).pop() ?? '';
   if (/\?[!?]*$/.test(last.replace(CLOSERS, ''))) return true;
   return WAITS_ON_THEM.test(last) && !NOT_WAITING.test(last);
 }

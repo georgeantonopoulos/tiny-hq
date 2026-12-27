@@ -27,6 +27,8 @@ export interface Report {
   from: string; // who filed it (the manager, or a room's person); '' for a file the owner put there themselves
   at: number;
   read?: number; // when the owner first opened it
+  project?: string; // the room this page is the one running report of (desk-project.ts)
+  latest?: string; // that page's newest headline, shown on its tile
   path?: string; // the file under the desk folder, '/'-separated; missing while it's only in the office
 }
 
@@ -34,7 +36,7 @@ export interface Report {
 export type DeskEntry = Report & { folder: string };
 
 const ID = /^[a-z0-9]{8,16}$/;
-const oneLine = (s: string, n: number) => s.replace(/[\x00-\x1f\x7f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, n);
+export const oneLine = (s: string, n: number) => s.replace(/[\x00-\x1f\x7f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, n);
 
 export const deskDir = (dataDir: string) => join(dataDir, 'desk');
 
@@ -73,7 +75,7 @@ export function folderFor(title: string, from = ''): string {
 }
 
 // A folder or file name that is safe on every disk and synced drive: no slashes, no leading dot.
-const safeName = (s: string, n: number) =>
+export const safeName = (s: string, n: number) =>
   oneLine(s.normalize('NFC'), n)
     .replace(/[/\\:*?"<>|]+/g, '-')
     .replace(/^[.\s-]+/, '')
@@ -92,12 +94,44 @@ export function loadIndex(dataDir: string): Report[] {
   }
 }
 
-function saveIndex(dataDir: string, list: Report[]): void {
+export function saveIndex(dataDir: string, list: Report[]): void {
   const dir = deskDir(dataDir);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const tmp = join(dir, `index.json.${process.pid}.tmp`);
   writeFileSync(tmp, JSON.stringify(list, null, 2) + '\n', { mode: 0o600 });
   renameSync(tmp, join(dir, 'index.json'));
+}
+
+// One holder at a time, across Tiny HQ and every room's manager/desk. 'update' is held while a page
+// is rewritten; 'index' only for the moment the index is changed, so Tiny HQ never waits long.
+export function locked<T>(dataDir: string, name: 'update' | 'index', work: () => T): T {
+  const lock = join(deskDir(dataDir), `${name}.lock`);
+  const died = name === 'index' ? 5_000 : 60_000; // held longer than this: left by a run that died
+  mkdirSync(deskDir(dataDir), { recursive: true, mode: 0o700 });
+  for (let i = 0; ; i++) {
+    try {
+      mkdirSync(lock);
+      break;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
+      try {
+        if (Date.now() - statSync(lock).mtimeMs > died) rmSync(lock, { recursive: true, force: true });
+      } catch {}
+      if (i > 100) throw new Error('another update is being written; try again in a minute');
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
+    }
+  }
+  try {
+    return work();
+  } finally {
+    rmSync(lock, { recursive: true, force: true });
+  }
+}
+
+// The only way the index is changed: read and written back in one held moment, so what another
+// process filed meanwhile is never dropped.
+export function changeIndex(dataDir: string, change: (list: Report[]) => Report[]): void {
+  locked(dataDir, 'index', () => saveIndex(dataDir, change(loadIndex(dataDir))));
 }
 
 // Every folder and Markdown file under the desk folder, '/'-separated. Symlinks and hidden names
@@ -138,7 +172,7 @@ function scan(root: string, depth = DEPTH): { files: string[]; folders: string[]
 const REPORT_FILE = /\.(md|html?)$/i;
 const isHtml = (file: string) => /\.html?$/i.test(file);
 // A report kept only in the office: <dataDir>/desk/<id>.md or .html.
-function flatFile(dataDir: string, id: string): string | undefined {
+export function flatFile(dataDir: string, id: string): string | undefined {
   for (const ext of ['md', 'html']) {
     const f = join(deskDir(dataDir), `${id}.${ext}`);
     if (existsSync(f)) return f;
@@ -147,7 +181,7 @@ function flatFile(dataDir: string, id: string): string | undefined {
 }
 
 const idForPath = (path: string) => createHash('sha1').update(path).digest('hex').slice(0, 12);
-const folderOf = (path: string) => (path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '');
+export const folderOf = (path: string) => (path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '');
 
 // The desk as it is on disk, matched to the index. A report moved to another folder in Finder keeps
 // its title and read mark (matched by file name); a file the owner put there themselves is listed under
@@ -185,8 +219,7 @@ export function listDesk(dataDir: string): { root: string; folders: string[]; re
   }
   // Reports still only in the office (the synced folder wasn't there when they were filed).
   for (const r of index) if (!r.path && flatFile(dataDir, r.id)) out.push({ ...r, folder: '' });
-  // Re-read just before saving, so a report another process filed meanwhile isn't dropped.
-  if (moved.size) saveIndex(dataDir, loadIndex(dataDir).map((x) => (moved.has(x.id) ? { ...x, path: moved.get(x.id) } : x)));
+  if (moved.size) changeIndex(dataDir, (list) => list.map((x) => (moved.has(x.id) ? { ...x, path: moved.get(x.id) } : x)));
   return { root, folders, reports: out.sort((a, b) => b.at - a.at) };
 }
 
@@ -210,6 +243,10 @@ function placeFor(root: string, folder: string, title: string, at: number, id: s
 }
 
 // ---- One document per topic: a document is updated, not filed again as a new version ----
+
+// Old reports live under Archive/ (desk-project.ts); a new one never takes a filed-away one's place.
+export const ARCHIVE = 'Archive';
+export const archived = (path?: string) => !!path && path.startsWith(`${ARCHIVE}/`);
 
 // What a report is about: its title without version marks ("v3", "(current)", "(links checked)"),
 // and only the part before a colon when that part names something on its own (12 letters or more).
@@ -235,7 +272,7 @@ export function sameTopic(list: Report[], title: string, from: string, now = Dat
   const t = topicOf(title, from);
   const who = from.trim().toLowerCase();
   return list
-    .filter((r) => r.from.trim().toLowerCase() === who && now - r.at < SAME_TOPIC_DAYS * 86_400_000 && topicOf(r.title, r.from) === t)
+    .filter((r) => !r.project && !archived(r.path) && r.from.trim().toLowerCase() === who && now - r.at < SAME_TOPIC_DAYS * 86_400_000 && topicOf(r.title, r.from) === t)
     .sort((a, b) => b.at - a.at)[0];
 }
 
@@ -263,6 +300,7 @@ export function fileReport(dataDir: string, title: string, markdown: string, fro
   const index = loadIndex(dataDir);
   const old = replace ? index.find((x) => x.id === replace) : sameTopic(index, t, who, now);
   if (replace && !old) throw new Error(`no report ${replace} on the desk to update`);
+  if (old?.project) throw new Error(`${old.id} is a project's running page: add to it with desk update, which keeps what is there`);
   if (old) {
     id = old.id;
     if (old.path) keepOld(dataDir, join(root, old.path), id, now);
@@ -272,7 +310,7 @@ export function fileReport(dataDir: string, title: string, markdown: string, fro
   const r: Report & { replaced?: boolean } = { id, title: t, from: who, at: now, ...(old ? { replaced: true } : {}) };
   try {
     if (!existsSync(dirname(root))) throw new Error('the synced drive is not there');
-    const keepFolder = old?.path ? folderOf(old.path) : undefined;
+    const keepFolder = old?.path && !archived(old.path) ? folderOf(old.path) : undefined;
     const path = placeFor(root, folder?.trim() || keepFolder || folderFor(t, who), t, now, id, ext);
     mkdirSync(dirname(join(root, path)), { recursive: true, mode: 0o700 });
     writeFileSync(join(root, path), markdown, { mode: 0o600 });
@@ -283,7 +321,7 @@ export function fileReport(dataDir: string, title: string, markdown: string, fro
     writeFileSync(join(deskDir(dataDir), `${id}.${ext}`), markdown, { mode: 0o600 });
   }
   const { replaced: _, ...entry } = r;
-  saveIndex(dataDir, [entry, ...loadIndex(dataDir).filter((x) => x.id !== id)].slice(0, 2000));
+  changeIndex(dataDir, (list) => [entry, ...list.filter((x) => x.id !== id)].slice(0, 2000));
   return r;
 }
 
@@ -293,9 +331,8 @@ export function fileReport(dataDir: string, title: string, markdown: string, fro
 export function copyFlatReports(dataDir: string): number {
   const root = deskRoot(dataDir);
   if (!existsSync(dirname(root))) return 0; // the synced drive isn't there: try again later
-  const index = loadIndex(dataDir);
-  let n = 0;
-  for (const r of index) {
+  const copied = new Map<string, string>();
+  for (const r of loadIndex(dataDir)) {
     if (r.path) continue;
     const src = flatFile(dataDir, r.id);
     if (!src) continue;
@@ -303,12 +340,11 @@ export function copyFlatReports(dataDir: string): number {
       const path = placeFor(root, folderFor(r.title, r.from), r.title, r.at, r.id, isHtml(src) ? 'html' : 'md');
       mkdirSync(dirname(join(root, path)), { recursive: true, mode: 0o700 });
       copyFileSync(src, join(root, path));
-      r.path = path;
-      n++;
+      copied.set(r.id, path);
     } catch {}
   }
-  if (n) saveIndex(dataDir, index);
-  return n;
+  if (copied.size) changeIndex(dataDir, (list) => list.map((x) => (copied.has(x.id) && !x.path ? { ...x, path: copied.get(x.id) } : x)));
+  return copied.size;
 }
 
 // Points the desk at a new folder and copies the reports already filed in the old one across,
@@ -332,8 +368,34 @@ export function moveDesk(dataDir: string, to: string): number {
         n++;
       } catch {}
     }
+    copyEarlierUpdates(from, to);
   }
   return n + copyFlatReports(dataDir);
+}
+
+// A project page's older updates roll into Archive/<page>/ files that the index doesn't list: a desk
+// that moves takes them along.
+function copyEarlierUpdates(from: string, to: string): void {
+  let names: string[] = [];
+  try {
+    names = readdirSync(join(from, ARCHIVE));
+  } catch {
+    return; // nothing archived yet
+  }
+  for (const name of names) {
+    try {
+      for (const file of readdirSync(join(from, ARCHIVE, name))) {
+        if (!file.startsWith(`${name}, earlier updates (`)) continue;
+        const src = join(from, ARCHIVE, name, file);
+        const dst = join(to, ARCHIVE, name, file);
+        if (!lstatSync(src).isFile() || existsSync(dst)) continue;
+        mkdirSync(dirname(dst), { recursive: true, mode: 0o700 });
+        copyFileSync(src, dst);
+      }
+    } catch {
+      // not a folder, or unreadable: the rest still move
+    }
+  }
 }
 
 // The file behind a report, only if it really is inside the desk folder (no symlinks out of it).
@@ -361,7 +423,7 @@ export function openReport(dataDir: string, id: string, now = Date.now(), mark =
   const file = fileOf(dataDir, r);
   if (!file) return undefined;
   const index = loadIndex(dataDir);
-  if (mark && index.some((x) => x.id === id && !x.read)) saveIndex(dataDir, index.map((x) => (x.id === id ? { ...x, read: now } : x)));
+  if (mark && index.some((x) => x.id === id && !x.read)) changeIndex(dataDir, (list) => list.map((x) => (x.id === id ? { ...x, read: now } : x)));
   const html = isHtml(file) ? '<p>This report is its own page: open it from the desk, it opens in a new tab.</p>' : renderMarkdown(readFileSync(file, 'utf8'));
   return { ...r, read: r.read ?? (mark ? now : undefined), html };
 }
@@ -377,7 +439,7 @@ export function reportPage(dataDir: string, id: string, now = Date.now(), mark =
   const file = fileOf(dataDir, r);
   if (!file) return undefined;
   if (isHtml(file)) return { html: readFileSync(file, 'utf8'), sandboxed: true };
-  return { html: pageFor(r, renderMarkdown(readFileSync(file, 'utf8'))), sandboxed: false };
+  return { html: thumbnails(pageFor(r, renderMarkdown(readFileSync(file, 'utf8')))), sandboxed: false };
 }
 
 // ---- A signed link to one report, so a plain new tab can open it (no token in a header) ----
@@ -425,6 +487,17 @@ function pageFor(r: DeskEntry, body: string): string {
   const kicker = r.folder ? esc(r.folder.split('/').pop()!) : 'Your desk';
   const byline = [r.from ? `By ${esc(r.from)}` : '', esc(when)].filter(Boolean).join('<span class="dot">·</span>');
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta name="referrer" content="no-referrer"><title>${esc(r.title)}</title><style>:root{--accent:${light};--accent-d:${dark}}${PAGE_CSS}</style></head><body><main><header><p class="kicker"><span>${kicker}</span></p><h1 class="title">${esc(r.title)}</h1><p class="byline">${byline}</p></header><article>${html}</article><footer>Your desk</footer></main></body></html>`;
+}
+
+// On screen each picture is a thumbnail; a click opens it over the whole page, and another click, Esc
+// or the phone's back gesture shuts it. The page may run no scripts, so the browser's own popover does
+// it, and the thumbnail is that popover while shut: each picture is in the page once. The PDF keeps its
+// pictures full size.
+export function thumbnails(page: string): string {
+  let n = 0;
+  return page
+    .replace(/<figure(?: class="hero")?><img /g, () => `<figure class="shot"><div class="slot"><div class="zoom" popover id="pic${++n}"><button type="button" popovertarget="pic${n}" title="Enlarge or shrink"><img `)
+    .replace(/ loading="lazy">(?:<figcaption>([\s\S]*?)<\/figcaption>)?<\/figure>/g, (_, cap?: string) => ` loading="lazy"></button>${cap ? `<p class="cap">${cap}</p>` : ''}</div></div>${cap ? `<figcaption>${cap}</figcaption>` : ''}</figure>`);
 }
 
 const PAGE_CSS = `
@@ -496,10 +569,30 @@ td.num{font-weight:650}
 .tile .ti{font-size:34px;line-height:1}
 .tile .tl{font-size:12px;letter-spacing:.1em;text-transform:uppercase;color:var(--soft);font-weight:700}
 .tile .tt{font-size:18px;font-weight:600;line-height:1.35}
+figure.shot{display:flex;flex-wrap:wrap;gap:12px 20px;align-items:flex-start;max-width:760px;margin:22px auto}
+.shot .slot{flex:0 0 min(100%,300px);aspect-ratio:16/10}
+.shot figcaption{flex:1 1 220px;max-width:none;margin:0;font-size:14.5px}
+.gallery:has(.shot){grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:18px;max-width:760px;margin:22px auto}
+.gallery .shot{display:block;margin:0}
+.gallery .shot figcaption{margin-top:10px}
+.zoom{display:block;position:static;width:100%;height:100%;max-width:none;max-height:none;margin:0;padding:0;border:0;background:none;color:inherit;overflow:visible}
+.zoom button{display:block;width:100%;height:100%;margin:0;padding:0;border:0;background:none;border-radius:10px;cursor:zoom-in}
+.zoom button:focus-visible{outline:3px solid var(--a);outline-offset:3px}
+.zoom img{width:100%;height:100%;object-fit:cover;object-position:top;border-radius:10px;border:1px solid var(--line);box-shadow:0 6px 18px -10px rgba(0,0,0,.35)}
+.zoom .cap{display:none}
+.zoom:popover-open{display:flex;flex-direction:column;position:fixed;inset:0;width:100%;height:100%;background:#0d0e11;color:#ecebe7;overflow:auto;overscroll-behavior:contain}
+.zoom:popover-open button{flex:1 0 auto;height:auto;border-radius:0;cursor:zoom-out}
+.zoom:popover-open button:focus-visible{outline-offset:-3px}
+.zoom:popover-open button::after{content:"×";position:fixed;top:12px;right:12px;width:44px;height:44px;border-radius:50%;background:rgba(0,0,0,.65);color:#fff;font:28px/42px system-ui;text-align:center}
+.zoom:popover-open img{width:auto;height:auto;min-width:min(100%,640px);max-width:100%;margin:0 auto;border:0;border-radius:0;background:none;box-shadow:none}
+.zoom:popover-open .cap{display:block;margin:0;padding:12px 20px max(14px,env(safe-area-inset-bottom));text-align:center;font-size:15px;line-height:1.45}
+.zoom .cap a{color:inherit}
+.zoom .cap code{color:inherit;background:rgba(255,255,255,.16)}
 details{margin:28px auto;border:1px solid var(--line);border-radius:14px;padding:4px 18px;background:var(--paper)}
 summary{cursor:pointer;padding:12px 0;font-weight:650;color:var(--a)}
 footer{max-width:760px;margin:72px auto 0;padding-top:18px;border-top:1px solid var(--line);color:var(--soft);font-size:12px;letter-spacing:.14em;text-transform:uppercase}
-@media (max-width:600px){body{font-size:16.5px}main{padding:18px 16px 48px}header{padding:10px 0 18px}figure img{border-radius:12px}figure{margin:28px auto}.stats{grid-template-columns:1fr 1fr;gap:10px}.stat{padding:14px}.bar{grid-template-columns:1fr auto}.bar .track{grid-column:1/-1;order:3}}
+@media (max-width:600px){body{font-size:16.5px}main{padding:18px 16px 48px}header{padding:10px 0 18px}figure img{border-radius:12px}figure{margin:28px auto}.stats{grid-template-columns:1fr 1fr;gap:10px}.stat{padding:14px}.bar{grid-template-columns:1fr auto}.bar .track{grid-column:1/-1;order:3}.gallery:has(.shot){grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:14px}}
+@media print{figure.shot{display:block}.shot .slot{aspect-ratio:auto}.zoom,.zoom button,.zoom img{height:auto}}
 @media print{body{background:#fff}main{max-width:none;padding:0}figure img{box-shadow:none}}
 `;
 
@@ -522,7 +615,9 @@ const PICTURE_LINE = /^\s*!\[([^\]]*)\]\(([^)\s]+)\)\s*$/;
 // fixes the path rather than the owner getting a page with a hole in it.
 export function inlinePictures(md: string, baseDir: string): string {
   const missing: string[] = [];
-  const out = md.replace(/!\[([^\]]*)\]\(([^)\s]+)\)/g, (m, cap: string, src: string) => {
+  // Spaces and one pair of brackets are fine: "Screenshot 2026-12-25 at 18.00.00 (2).png".
+  const out = md.replace(/!\[([^\]]*)\]\(([^()\n]+(?:\([^()\n]*\)[^()\n]*)*)\)/g, (m, cap: string, raw: string) => {
+    const src = raw.trim().replace(/^<(.*)>$/, '$1').replace(/\s+"[^"]*"$/, '');
     if (/^(data:|https?:)/i.test(src)) return m;
     const path = src.startsWith('~/') ? join(process.env.HOME ?? '', src.slice(2)) : isAbsolute(src) ? src : resolve(baseDir, src);
     if (!existsSync(path) || !statSync(path).isFile()) {

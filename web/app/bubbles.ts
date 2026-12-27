@@ -27,7 +27,7 @@ export interface Speaker {
   colour: string; // name tag colour (their shirt)
   // Where the top of their head is now, in floor pixels, or null if not drawn;
   // `foot`: just below them, where a bubble goes when there's no room above.
-  anchor(): { x: number; y: number; foot?: number } | null;
+  anchor(): { x: number; y: number; foot?: number; wall?: number; half?: number; left?: boolean } | null;
 }
 
 const hhmm = (t: number) => new Date(t).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
@@ -93,6 +93,9 @@ export function sameAsk(a: AskInfo, b: AskInfo): boolean {
 
 export class Bubbles {
   onAnswer?: (askId: string, answer: Answer) => Promise<string | null>; // null: done; string: what went wrong
+
+  onChange?: () => void; // who is waiting may have changed (told once, after the current work)
+  private told = false;
 
   private readonly host: HTMLElement;
   private readonly people = new Map<string, Person>();
@@ -569,6 +572,41 @@ export class Bubbles {
     return p;
   }
 
+  // Everyone with something for the owner right now, as their markers show it. A question kept
+  // for list time isn't waiting on the owner yet.
+  waiting(): { id: string; kind: 'stuck' | 'asks' | 'news'; text: string }[] {
+    const out: { id: string; kind: 'stuck' | 'asks' | 'news'; text: string }[] = [];
+    for (const [id, p] of this.people) {
+      if (p.blocked) out.push({ id, kind: 'stuck', text: p.blocked });
+      else if (p.ask && !p.ask.held) out.push({ id, kind: 'asks', text: p.ask.question });
+      else if (p.line && !this.isRead(id, p.line.text, p.line.at)) out.push({ id, kind: 'news', text: p.line.text });
+    }
+    return out;
+  }
+
+  // Open what they have to say, as a tap on their marker would.
+  open(id: string): void {
+    const p = this.people.get(id);
+    if (!p || this.panel?.id === id) return;
+    if (p.blocked) this.onTap(id); // answered in the room itself, as its badge does
+    // A question kept for list time gives way to unread news: that's what its chip stands for.
+    else if (p.ask && !(p.ask.held && p.line && !this.isRead(id, p.line.text, p.line.at))) this.openAsk(id);
+    else if (p.line) this.openMessage(id);
+  }
+
+  get openFor(): string | undefined {
+    return this.panel?.id;
+  }
+
+  private tell(): void {
+    if (this.told) return;
+    this.told = true;
+    queueMicrotask(() => {
+      this.told = false;
+      this.onChange?.();
+    });
+  }
+
   private wanted(p: Person): boolean {
     return !!p.ask || !!p.blocked || p.working || !!p.line || this.panel?.id === p.speaker.id;
   }
@@ -578,12 +616,14 @@ export class Bubbles {
     if (!p || this.panel?.id === id) return;
     p.mark.remove();
     this.people.delete(id);
+    this.tell();
   }
 
   // Rebuild the marker when what it shows changes; `pop`: something new, so it bounces in.
   private refreshMark(p: Person, pop = false): void {
     const id = p.speaker.id;
     const unread = !!p.line && !this.isRead(id, p.line.text, p.line.at);
+    this.tell();
     const badges: ('wait' | 'q' | 'new' | 'old' | 'work')[] = [];
     if (p.blocked) badges.push('wait');
     if (p.ask) badges.push('q');
@@ -673,6 +713,16 @@ export class Bubbles {
     el.style.visibility = '';
     const w = el.offsetWidth;
     const h = el.offsetHeight;
+    // Zoomed out, a marker over the head would cover the room's name: it sits beside the head instead.
+    const beside = !tail && a.wall !== undefined && a.y - h - gap < a.wall;
+    if (!tail) el.classList.toggle('beside', beside);
+    if (beside) {
+      const off = (a.half ?? 0) + 6;
+      const side = Math.round(Math.max(6, Math.min(W - w - 6, a.left ? a.x - off - w : a.x + off)));
+      el.classList.toggle('left', !!a.left);
+      el.style.transform = `translate(${side}px, ${Math.round(Math.max(a.wall! + 2, a.y - h / 2 + 4))}px)`;
+      return;
+    }
     const left = Math.max(6, Math.min(W - w - 6, a.x - w / 2));
     // No room above them: hang the bubble below them (tail on top) rather than over their face.
     const below = tail && a.y - h - gap < 6 && a.foot !== undefined && a.foot + gap + h <= H - 6;

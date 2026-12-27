@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileReport } from '../src/team/desk.ts';
@@ -61,4 +61,19 @@ test('delivered promises make room for new ones, and an open one is never droppe
   assert.equal(next[0]!.what, 't1'); // the oldest delivered one went
   const j = validJob({ id: 'a', room: '/x', title: 't', done: 'd', status: 'active', owed: full })!;
   assert.deepEqual(j.owed!.map((o) => o.what), full.map((o) => o.what));
+});
+
+test('your manager can drop a stopped job whose check still says something is missing', () => {
+  const data = mkdtempSync(join(tmpdir(), 'owe-'));
+  const room = mkdtempSync(join(tmpdir(), 'room-'));
+  const boss = mkdtempSync(join(tmpdir(), 'boss-'));
+  const cli = (cwd: string, ...a: string[]) => spawnSync(process.execPath, ['--experimental-strip-types', '--disable-warning=ExperimentalWarning', CLI, ...a], { cwd, env: { ...process.env, CM_DATA_DIR: data, CM_MANAGER_DIR: boss }, encoding: 'utf8' });
+  assert.equal(cli(room, 'add', 'nodes', room, 'Node pictures', '--done', 'pictures sent').status, 0);
+  const path = join(data, 'manager', 'jobs.json');
+  const [job] = loadJobs(path);
+  writeFileSync(path, JSON.stringify({ jobs: [{ ...job, owed: [{ what: 'found missing', at: 1, check: true }] }] }));
+  const desk = fileReport(data, 'Node pictures', '# nodes', 'Room');
+  assert.equal(cli(room, 'done', 'nodes', '--desk', desk.id).status, 2, 'the room cannot close over it');
+  const closed = cli(boss, 'done', 'nodes', '--desk', desk.id);
+  assert.equal(closed.status, 0, closed.stderr);
 });

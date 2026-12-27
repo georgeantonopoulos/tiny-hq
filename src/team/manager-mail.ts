@@ -8,13 +8,17 @@
 export type Route = 'manager' | 'evening' | 'drop';
 
 export const MANAGER_MAIL = {
-  // Tiny HQ's work check (src/team/work-check.ts): something missing, or a job that needs eyes on a real screen.
+  // Tiny HQ's work check (src/team/work-check.ts): a job that needs eyes on a real screen or that it couldn't judge,
+  // and one sent back as often as allowed that still doesn't pass (told once). A send-back itself is not told.
   workCheckBack: 'manager',
   jobDoneCheck: 'manager',
   // The owner typed a goal in a room's chat and Tiny HQ opened a task for it: your manager keeps track.
   roomGoal: 'manager',
+  // The same kind of button or permission prompt reached the owner twice in 7 days (src/team/repeat-asks.ts): your manager removes the routine.
+  repeatAsk: 'manager',
   // Claude's sign-in ends within 2 days (src/team/signin.ts).
   signinEnding: 'manager',
+  weekHold: 'manager', // the weekly hold came on (src/team/week-hold.ts)
   // The 5-hour guard stopped rooms to keep the owner's 5-hour window from running out (src/team/five-hour.ts);
   // the page's usage bar shows it live.
   fiveHourPause: 'evening',

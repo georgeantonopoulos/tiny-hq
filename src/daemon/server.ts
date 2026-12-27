@@ -20,6 +20,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { tokenMatches } from './token.ts';
 import { linkValid, reportLink } from '../team/desk.ts';
+import { ROOM_PAGE_CSP, roomPageLink, roomPageLinkValid, withStorage } from '../office/room-page.ts';
 import { serveStatic } from './web.ts';
 import { lastMatch } from '../team/pingpong.ts';
 import { audit, type Devices, type RateLimit, type RemoteConfig } from './remote.ts';
@@ -66,6 +67,8 @@ export interface DaemonDeps {
   gags?: () => unknown;
   // Each room's flair, by project folder (src/office/flair.ts).
   flair?: () => unknown;
+  // A prop's page in a room's own folder (src/office/room-page.ts), served at its own signed address for a sealed frame.
+  roomPage?: (room: string, n: number) => { name: string; html: string } | undefined;
   // The owner's quick links along the bottom of the floor (src/office/quick-links.ts).
   links?: () => unknown;
   // Clicking a quick link whose program isn't running starts it (src/office/quick-links.ts launchLink).
@@ -224,7 +227,9 @@ export function createDaemon(deps: DaemonDeps): Server {
       }
       const expires = typeof code === 'string' ? codes.get(code) : undefined;
       if (typeof code === 'string') codes.delete(code);
-      if (!expires || expires < Date.now()) {
+      // A pairing link is kept by the devices store (it survives an office restart) and only pairs over Tailscale.
+      const pairLink = remote && typeof code === 'string' && rc!.devices.redeem(code);
+      if (!pairLink && (!expires || expires < Date.now())) {
         if (remote) audit(rc!.auditPath, { event: 'refused', reason: 'bad or expired sign-in link' });
         return send(res, 401, { error: 'code expired or already used' });
       }
@@ -269,6 +274,17 @@ export function createDaemon(deps: DaemonDeps): Server {
       return;
     }
 
+    // A prop's page (src/office/room-page.ts), at its own address so Tiny HQ's script rule doesn't
+    // cover it: a signed link from /api/room-page, sandboxed with no way back to Tiny HQ.
+    if (url.pathname === '/room-page' && req.method === 'GET' && deps.roomPage) {
+      const room = url.searchParams.get('room') ?? '';
+      const n = Number(url.searchParams.get('n'));
+      const page = roomPageLinkValid(deps.token, room, n, url.searchParams.get('e'), url.searchParams.get('k')) ? deps.roomPage(room, n) : undefined;
+      res.writeHead(page ? 200 : 404, { 'content-type': 'text/html; charset=utf-8', 'content-security-policy': ROOM_PAGE_CSP, 'referrer-policy': 'no-referrer', 'x-content-type-options': 'nosniff', 'cache-control': 'no-store' });
+      res.end(page ? withStorage(page.html) : '<!doctype html><meta charset="utf-8"><p style="font:16px system-ui;padding:24px">This page has moved. Close it and tap again.</p>');
+      return;
+    }
+
     const auth = req.headers.authorization;
     const given = auth?.startsWith('Bearer ') ? auth.slice(7) : undefined;
     let device: ReturnType<Devices['check']>;
@@ -301,8 +317,13 @@ export function createDaemon(deps: DaemonDeps): Server {
     if (req.method === 'POST' && url.pathname === '/api/login-code') {
       // Sign-in links are only ever made on the Mac itself.
       if (remote) return send(res, 403, { error: 'sign-in links can only be made on the Mac' });
+      // A link for pairing a phone lasts 10 minutes (time to pick it up), or up to a day when asked
+      // (?hours=, for a link sent by email); it is kept on disk. A local one lasts a minute, in memory.
+      if (url.searchParams.get('for') === 'pairing' && rc) {
+        const hours = Number(url.searchParams.get('hours'));
+        return send(res, 200, { code: rc.devices.offer(hours > 0 ? hours * 3600_000 : 10 * 60_000) });
+      }
       const code = randomBytes(24).toString('hex');
-      // A link for pairing a phone lasts 10 minutes (time to pick it up); a local one, a minute.
       codes.set(code, Date.now() + (url.searchParams.get('for') === 'pairing' ? 10 * 60_000 : CODE_TTL_MS));
       for (const [c, exp] of codes) if (exp < Date.now()) codes.delete(c);
       return send(res, 200, { code });
@@ -354,6 +375,13 @@ export function createDaemon(deps: DaemonDeps): Server {
     }
     if (req.method === 'GET' && url.pathname === '/api/flair' && deps.flair) {
       return send(res, 200, deps.flair());
+    }
+    if (req.method === 'GET' && url.pathname === '/api/room-page' && deps.roomPage) {
+      const room = url.searchParams.get('room') ?? '';
+      const n = Number(url.searchParams.get('n'));
+      if (!room || room.length > 500 || !Number.isInteger(n) || n < 0 || n > 20) return send(res, 400, { error: 'room and prop number required' });
+      const page = deps.roomPage(room, n);
+      return page ? send(res, 200, { name: page.name, url: roomPageLink(deps.token, room, n) }) : send(res, 404, { error: 'no page for that prop' });
     }
     if (req.method === 'GET' && url.pathname === '/api/gags' && deps.gags) {
       return send(res, 200, deps.gags());

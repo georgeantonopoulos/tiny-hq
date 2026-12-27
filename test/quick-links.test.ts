@@ -92,7 +92,40 @@ test('quick links: a program link starts its program once, detached, and the pag
 test('quick links: the bar folds away and remembers it on the device', () => {
   const read = (f: string) => readFileSync(new URL(`../${f}`, import.meta.url), 'utf8');
   const page = read('web/app/quick-links.ts');
-  assert.match(page, /if \(links\.length\) dock\.append\(foldButton\(dock\)\)/);
+  assert.match(page, /dock\.append\(foldButton\(dock\), row\)/);
   assert.match(page, /localStorage\.setItem\(FOLD_KEY/);
-  assert.match(read('web/style.css'), /\.dock\.folded \.dock-link \{ display: none; \}/);
+  assert.match(read('web/style.css'), /\.dock\.folded \.dock-row \{ display: none; \}/);
+});
+
+test('quick links: a page behind a key opens with it, and the key goes nowhere else', async () => {
+  const { linksForPage } = await import('../src/office/quick-links.ts');
+  const dir = mkdtempSync(join(tmpdir(), 'keyed-'));
+  const file = join(dir, 'links.json');
+  const url = 'https://game.example/?key={key}';
+  const link = { name: 'Game', url, emoji: '🌳', group: 'play', keyFile: join(dir, 'key'), iconFile: join(dir, 'icon.svg') };
+  writeFileSync(join(dir, 'key'), 'a b&c\n');
+  writeFileSync(join(dir, 'icon.svg'), '<svg xmlns="http://www.w3.org/2000/svg"/>');
+  writeFileSync(file, JSON.stringify({ links: [link, { ...link, iconFile: 'icon.svg', keyFile: join(dir, 'gone') }] }));
+  const keep = globalThis.fetch;
+  const asked: string[] = [];
+  globalThis.fetch = (async (u: unknown) => {
+    asked.push(String(u));
+    throw new Error('offline');
+  }) as typeof fetch;
+  try {
+    const [a, b] = linksForPage(file, join(dir, 'icons'));
+    assert.equal(a!.url, 'https://game.example/?key=a%20b%26c');
+    assert.match(a!.icon ?? '', /^data:image\/svg\+xml;base64,/);
+    assert.equal(a!.fill, true, 'a picture of its own fills the tile');
+    assert.ok(!JSON.stringify([a, b]).includes(dir), 'no path on the Mac reaches the page');
+    assert.equal(b!.url, 'https://game.example/', 'no key to read: the plain address');
+    writeFileSync(file, JSON.stringify({ links: [{ ...link, url: 'https://game.example/?key={key}&room=2', keyFile: join(dir, 'gone') }] }));
+    assert.equal(linksForPage(file, join(dir, 'icons'))[0]!.url, 'https://game.example/?room=2', 'only the key goes');
+    assert.equal(b!.icon, undefined, 'a relative picture path is ignored');
+    await new Promise((r) => setTimeout(r, 50));
+    assert.ok(asked.length > 0 && asked.every((u) => !u.includes('a%20b')), 'the icon is fetched without the key');
+  } finally {
+    globalThis.fetch = keep;
+  }
+  assert.equal(fetchUrl(url), 'https://game.example/?key=');
 });

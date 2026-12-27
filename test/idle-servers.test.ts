@@ -14,7 +14,7 @@ function world(extra: { ps?: PsRow[]; sessions?: SessionFile[]; listening?: numb
     { pid: 30339, ppid: 30333, ageSec: 9 * 86_400, command: 'safaridriver -p 4723' },
     ...(extra.ps ?? []),
   ];
-  const sessions: SessionFile[] = extra.sessions ?? [{ pid: 7459, kind: 'bg', status: 'shell', statusUpdatedAt: NOW - IDLE_MS, name: 'Minecraft Mods', cwd: '/Users/x/Dev/mc/.claude/worktrees/skin' }];
+  const sessions: SessionFile[] = extra.sessions ?? [{ pid: 7459, kind: 'bg', status: 'shell', statusUpdatedAt: NOW - IDLE_MS, name: 'Game Lab', cwd: '/Users/x/Dev/game-lab/.claude/worktrees/skin' }];
   return serversToStop({ ps, listening: new Set([30339, 10932, ...(extra.listening ?? [])]), cwds: new Map(extra.cwds ?? []), sessions, now: NOW, jobsDir: JOBS });
 }
 
@@ -23,7 +23,7 @@ test("a room idle an hour has its background server stopped, never its MCP serve
   assert.equal(s.length, 1);
   assert.deepEqual(s[0]!.pids, [30333, 30339]);
   assert.equal(s[0]!.what, 'safaridriver');
-  assert.equal(s[0]!.who, 'Minecraft Mods');
+  assert.equal(s[0]!.who, 'Game Lab');
 });
 
 test('not yet an hour, mid-turn, or the owner\'s own terminal: left alone', () => {

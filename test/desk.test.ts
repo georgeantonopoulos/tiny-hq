@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { copyFlatReports, fileReport, moveDesk, folderFor, listDesk, listReports, openReport, renderMarkdown, shortRoot, unreadCount } from '../src/team/desk.ts';
+import { copyFlatReports, deskRoot, fileReport, moveDesk, folderFor, listDesk, listReports, openReport, renderMarkdown, shortRoot, unreadCount } from '../src/team/desk.ts';
 import { layoutFloor } from '../src/office/layout.ts';
 
 // A report the owner asks for waits on their desk as a readable page.
@@ -123,6 +123,23 @@ test('moving the desk to another folder takes the reports already filed with it'
   assert.match(openReport(dir, 'aaaaaaaa', 5)!.html, /Sales/);
   assert.equal(moveDesk(dir, to), 0, 'moving again copies nothing twice');
   assert.throws(() => moveDesk(dir, join(dir, 'not-mounted', 'Desk')), /isn't there/);
+});
+
+test("moving the desk takes a project page's older updates too", () => {
+  const dir = mkdtempSync(join(tmpdir(), 'desk-'));
+  fileReport(dir, 'Atlas sales', '# Sales', 'Cora', 1, 'aaaaaaaa');
+  const where = join('Archive', 'Atlas', 'Atlas, earlier updates (2026-01).md');
+  const from = deskRoot(dir);
+  mkdirSync(join(from, 'Archive', 'Atlas'), { recursive: true });
+  writeFileSync(join(from, where), '## Older');
+  const to = join(dir, 'synced', 'Desk');
+  mkdirSync(join(dir, 'synced'));
+  moveDesk(dir, to);
+  assert.equal(readFileSync(join(to, where), 'utf8'), '## Older');
+});
+
+test('each keyboard room button says which room it is', () => {
+  assert.match(readFileSync(new URL('../web/app/office.ts', import.meta.url), 'utf8'), /setAttribute\('aria-label', r\.name\)/);
 });
 
 // A document on the same topic is updated, not filed again as a new version.

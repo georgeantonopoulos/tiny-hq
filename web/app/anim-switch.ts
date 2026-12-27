@@ -15,7 +15,7 @@ export function wireAnimSwitch(btn: HTMLButtonElement, apply: (on: boolean) => v
   const show = () => {
     btn.classList.toggle('off', !on);
     btn.setAttribute('aria-pressed', String(on));
-    btn.title = on ? 'Animations on (click to keep Tiny HQ still)' : 'Office is still (click to turn animations on)';
+    btn.title = matchMedia('(prefers-reduced-motion: reduce)').matches ? 'Tiny HQ is still: this device asks for less motion' : on ? 'Animations on (click to keep Tiny HQ still)' : 'Tiny HQ is still (click to turn animations on)';
   };
   btn.addEventListener('click', () => {
     on = !on;

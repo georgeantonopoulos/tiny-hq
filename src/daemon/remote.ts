@@ -10,7 +10,7 @@
 // pairing, refusal and session is written to an audit log.
 
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 
 export interface RemoteConfig {
@@ -28,7 +28,18 @@ export interface Device {
 
 // A paired device that isn't used for this long has to be paired again.
 export const DEVICE_IDLE_MS = 30 * 24 * 3600_000;
+// A pairing link (one-time, the owner's Tailscale only) can be made to last up to a day, for one sent by email.
+export const PAIR_LINK_MAX_MS = 24 * 3600_000;
 const sha = (s: string) => createHash('sha256').update(s).digest('hex');
+
+// Write-then-rename, so a reader never sees half a file (half a devices file reads as "no devices",
+// which would refuse every paired browser).
+function writeAtomic(path: string, text: string): void {
+  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+  const tmp = `${path}.${process.pid}.tmp`;
+  writeFileSync(tmp, text, { mode: 0o600 });
+  renameSync(tmp, path);
+}
 
 export class Devices {
   readonly #path: string;
@@ -49,8 +60,43 @@ export class Devices {
   }
 
   #save(list: Device[]): void {
-    mkdirSync(dirname(this.#path), { recursive: true, mode: 0o700 });
-    writeFileSync(this.#path, JSON.stringify(list, null, 2) + '\n', { mode: 0o600 });
+    writeAtomic(this.#path, JSON.stringify(list, null, 2) + '\n');
+  }
+
+  // Pairing links waiting to be opened, kept on disk (only their hashes) so an office restart
+  // doesn't kill a link already sent to someone.
+  get #offersPath(): string {
+    return this.#path.replace(/\.json$/, '') + '-links.json';
+  }
+  #offers(): Record<string, number> {
+    try {
+      const raw = JSON.parse(readFileSync(this.#offersPath, 'utf8')) as unknown;
+      return raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, number>) : {};
+    } catch {
+      return {};
+    }
+  }
+
+  // A one-time pairing code, good for `ttlMs` (at most a day).
+  offer(ttlMs: number): string {
+    const code = randomBytes(24).toString('hex');
+    const now = this.#now();
+    const live = Object.fromEntries(Object.entries(this.#offers()).filter(([, exp]) => typeof exp === 'number' && exp > now));
+    live[sha(code)] = now + Math.min(Math.max(ttlMs, 60_000), PAIR_LINK_MAX_MS);
+    writeAtomic(this.#offersPath, JSON.stringify(live) + '\n');
+    return code;
+  }
+
+  // Uses up a pairing code; true if it was live.
+  redeem(code: string): boolean {
+    if (!/^[0-9a-f]{48}$/.test(code)) return false;
+    const all = this.#offers();
+    const h = sha(code);
+    const exp = all[h];
+    if (exp === undefined) return false;
+    delete all[h];
+    writeAtomic(this.#offersPath, JSON.stringify(all) + '\n');
+    return exp > this.#now();
   }
 
   // Returns the new device's key (shown to its browser once, never again).

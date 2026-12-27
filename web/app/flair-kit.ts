@@ -76,6 +76,7 @@ export interface Prop {
   place: PropPlace;
   big?: boolean; // a screen, statue or machine: drawn larger than the rest
   walks?: boolean; // a little helper that leaves its spot and walks Tiny HQ (the room's first one only)
+  opens?: string; // a page in the room's own folder (e.g. games/fetch.html): tapping the prop opens it in a sealed frame
 }
 
 export interface Mural {
@@ -182,8 +183,13 @@ function validProp(x: unknown): Prop | undefined {
   const name = o.name === undefined ? 'object' : plain(o.name, 30);
   if (!name) return undefined; // unsafe or empty text: the prop goes
   const place = (PROP_PLACES as readonly unknown[]).includes(o.place) ? (o.place as PropPlace) : 'floor';
-  return { name, ...a, place, ...(o.big === true ? { big: true } : {}), ...(o.walks === true ? { walks: true } : {}) };
+  return { name, ...a, place, ...(o.big === true ? { big: true } : {}), ...(o.walks === true ? { walks: true } : {}), ...(validOpens(o.opens) ? { opens: o.opens } : {}) };
 }
+
+// A prop's page: a plain .html path inside the room's folder, no "..", no
+// leading slash, no hidden folders. Tiny HQ serves only that one file, and the page shows it
+// sealed off from Tiny HQ (web/app/room-page.ts).
+export const validOpens = (x: unknown): x is string => typeof x === 'string' && x.length <= 100 && /^(?:[A-Za-z0-9_-][A-Za-z0-9_.-]*\/)*[A-Za-z0-9_-][A-Za-z0-9_.-]*\.html$/.test(x) && !x.split('/').some((s) => s.startsWith('.') || s.includes('..'));
 
 // Does a room's flair carry the full theme? Entries written before themes existed have no props.
 // Props, a desk, a character and the room's own wall and floor: a flair missing any of the three draws the old way and is written again.
@@ -256,4 +262,16 @@ export function validFlair(x: unknown): Flair | undefined {
   if (character) f.character = character;
   if (typeof o.lighting === 'string' && HEX.test(o.lighting)) f.lighting = o.lighting.toLowerCase();
   return f;
+}
+
+/**
+ * The order props take their spots in. In a full room the last ones are left out, so the walking
+ * helper goes first, then props that open a page (a game, say), then the rest as listed.
+ * A walker is never tappable, so a walker's page doesn't count.
+ */
+export function propOrder(props: Pick<Prop, 'walks' | 'opens'>[]): number[] {
+  const all = props.map((_, i) => i);
+  const walks = props.findIndex((p) => p.walks);
+  const pages = all.filter((i) => i !== walks && !!props[i]!.opens);
+  return [...(walks < 0 ? [] : [walks]), ...pages, ...all.filter((i) => i !== walks && !props[i]!.opens)];
 }

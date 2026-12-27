@@ -139,3 +139,23 @@ test("desk add confirms only what the office can open, and checking leaves it un
   const cli = readFileSync(new URL('../src/cli/desk.ts', import.meta.url), 'utf8');
   assert.match(cli, /const why = await officeOpens\(r\.id\);\s*if \(why\) fail\(`NOT CONFIRMED/, 'desk add checks before saying it is on the desk');
 });
+
+// Pictures in a desk report are thumbnails that open full size when clicked.
+test('pictures on a report page are thumbnails that open full size, with no script; the PDF keeps them big', async () => {
+  const { reportPdf } = await import('../src/team/desk.ts');
+  const dir = mkdtempSync(join(tmpdir(), 'deskpage-'));
+  const pic = (c: string, d: string) => `![${c}](data:image/png;base64,${d})`;
+  fileReport(dir, 'Shots', `Intro.\n\n${pic('Before <b>', 'AAAA')}\n${pic('After', 'BBBB')}\n\n## More\n\n${pic('', 'CCCC')}`, 'Nova', 1, 'cccccccc');
+  const { html } = reportPage(dir, 'cccccccc')!;
+  const ids = [...html.matchAll(/popover id="(pic\d+)"><button type="button" popovertarget="(pic\d+)"[^>]*><img /g)];
+  assert.deepEqual(ids.map((m) => [m[1], m[2]]), [['pic1', 'pic1'], ['pic2', 'pic2'], ['pic3', 'pic3']], 'each picture opens itself');
+  for (const d of ['AAAA', 'BBBB', 'CCCC']) assert.equal(html.split(`base64,${d}`).length, 2, 'each picture is in the page once');
+  assert.match(html, /<figcaption>Before &lt;b&gt;<\/figcaption>/);
+  assert.equal(html.split('<figure').length, html.split('</figure>').length);
+  assert.equal(html.split('</button>').length, 4);
+  assert.doesNotMatch(html, /<script|onclick/, 'the page may run no scripts');
+  let printed = '';
+  await reportPdf(dir, 'cccccccc', async (h) => ((printed = h), Buffer.from('%PDF-')));
+  assert.doesNotMatch(printed, /popovertarget/);
+  assert.match(printed, /<figure[^>]*><img /);
+});

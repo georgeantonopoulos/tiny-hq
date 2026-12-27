@@ -54,7 +54,7 @@ test('config: onCallProjects is read, and defaults to none', () => {
 // Guard: a new automatic sender must go through typeInto, which checks the list before typing.
 test('the office types into sessions only through typeInto, which refuses on-call rooms first', () => {
   const body = main.slice(main.indexOf('async function typeInto('), main.indexOf('async function typeIntoNow('));
-  assert.match(body, /mayReach\(s\.cwd, owner \? 'owner' : job \? 'job' : 'office', config\.onCallProjects\)/);
+  assert.match(body, /mayReach\(s\.cwd, owner \? 'owner' : job === 'hot' \? 'hot' : job \? 'job' : 'office', config\.onCallProjects\)/);
   assert.ok(body.indexOf('mayReach(') < body.indexOf('typeIntoNow('), 'checked before anything is typed');
   // Raw terminal writes: the two inside typeIntoNow (line, Enter), the /model pick when the owner opens a room,
   // and the 5-hour guard's Escape, which stops a turn and types no words (so the 5-hour window doesn't run out).
