@@ -242,7 +242,7 @@ export function afterVerdict(job: Job, v: Verdict, at: number, now: number, clos
     if (closedByOwner || job.status === 'waiting' || job.status === 'proposed' || isHeld(job, now) || midWork || (job.status === 'done' && job.settledAt)) return { job: j, then: 'none' };
     // Handed in while this check was reading: it read the old work, so the hand-in keeps its own check.
     if (finished && job.updatedAt > at) return { job: j, then: 'none' };
-    // His words since the last check, or since Tiny HQ stopped, start the count again.
+    // The owner's words since the last check, or since Tiny HQ stopped, start the count again.
     const fresh = newWords || (!!job.stoppedAt && !isStopped(job));
     const n = fresh ? 0 : (job.sentBack?.n ?? 0);
     // `updatedAt` stays: the board uses it to say whether the check is older than the hand-in.

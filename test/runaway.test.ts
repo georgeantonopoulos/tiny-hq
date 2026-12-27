@@ -73,7 +73,7 @@ test('owner: a program started by a session belongs to that session, through any
   assert.equal(ownerByParent(300, parents, sessions), undefined, 'a hot session is never told to stop itself');
 });
 
-test('owner: an app opened with `open` belongs to the session that last named it, within a day', () => {
+test('owner: an app opened with `open` belongs to the session that last started it, within a day', () => {
   const now = 10 * 3600_000;
   const rooms = [
     { s: 'emulator', text: '{"name":"Bash","input":{"command":"open -a PlayBox --args x"}}', at: now - 3600_000 },
@@ -99,4 +99,15 @@ test('owner: the room is asked after 20 minutes, the line tells it to quit unles
   const fn = main.slice(main.indexOf('async function runaways'), main.indexOf('// The phone door'));
   assert.match(fn, /findHogs\(procs, askSamples, asked, now, ASK_WINDOW_MS\)/);
   assert.match(fn, /typeInto\(owner, roomHotLine\(h\)[^\n]*'hot'\)/);
+});
+
+test('owner: only a command that starts the program counts, not one that looks for it or ends it', () => {
+  const now = 10 * 3600_000;
+  const ran = (command: string) => ownerByMention('PlayBox', [{ s: 'room', text: JSON.stringify({ command }), at: now }], now);
+  for (const c of ['open -a PlayBox', 'open -na PlayBox --args -x', 'open build/PlayBox.app', 'open -a "PlayBox"', 'cd app && ./out/PlayBox --demo', 'nohup PlayBox &', '/Applications/PlayBox.app/Contents/MacOS/PlayBox']) {
+    assert.equal(ran(c), 'room', c);
+  }
+  for (const c of ['pgrep PlayBox', 'grep -r PlayBox src', 'kill $(pgrep -f PlayBox)', 'ls /Applications/PlayBox.app', 'echo open the PlayBox docs', 'open notes/PlayBox.txt']) {
+    assert.equal(ran(c), undefined, c);
+  }
 });

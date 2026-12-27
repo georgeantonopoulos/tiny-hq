@@ -383,7 +383,7 @@ export function movedSinceNudge(job: Job, print: string | undefined): boolean {
   return print === undefined || job.nudgePrint === undefined || print !== job.nudgePrint;
 }
 
-// Finishing is automatic, within limits : a room is sent back at most this often, over
+// Finishing is automatic, within limits: a room is sent back at most this often, over
 // at most this long, for one set of the owner's words. Then your manager gets one line saying what's left.
 export const MAX_BACKS = 3;
 export const BACK_FOR_MS = 2 * 86_400_000;

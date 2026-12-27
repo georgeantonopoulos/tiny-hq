@@ -164,7 +164,7 @@ export const ASK_WINDOW_MS = 20 * 60_000;
 export interface Owner { pid: number; sessionId?: string; cwd: string }
 
 // A program a session started is a child (or grandchild) of the session's own process.
-// A session's own process is never its own hog (review of 60a4035: a busy session would be told to kill itself).
+// A session's own process is never its own hog (a busy session would be told to kill itself).
 export function ownerByParent<T extends { pid?: number }>(pid: number, parents: Map<number, number>, sessions: T[]): T | undefined {
   if (sessions.some((x) => x.pid === pid)) return undefined;
   const seen = new Set<number>([pid]);
@@ -177,16 +177,37 @@ export function ownerByParent<T extends { pid?: number }>(pid: number, parents: 
 }
 
 // An app opened with `open` hangs off launchd, not the session: the session that last ran a shell command
-// naming it (as a whole word, within MENTION_MS) owns it. Only commands count, not chat: a session that only
-// talked about the app, or your manager reading reports, did not start it.
+// that starts it (within MENTION_MS) owns it. Only a command that starts it counts: one that merely names it
+// (pgrep, grep, ls, kill) or chat about it must never get a room told to quit a program you opened yourself.
 const COMMON = new Set(['node', 'python', 'python3', 'java', 'ruby', 'bash', 'deno', 'cargo', 'swift', 'claude', 'codex', 'rustc', 'clang', 'docker', 'ffmpeg', 'make']);
 export const MENTION_MS = 24 * 60 * 60_000;
+
+// The shell commands a transcript tail holds, unescaped.
+function commandsIn(text: string): string[] {
+  const out: string[] = [];
+  for (const m of text.matchAll(/"command":("(?:[^"\\]|\\.)*")/g)) {
+    try {
+      out.push(JSON.parse(m[1]!) as string);
+    } catch {
+      // the tail was cut mid-character
+    }
+  }
+  return out;
+}
+
+// Does this shell command start the program: `open X.app` or `open -a X`, or running it by name or path.
+export function startsProgram(command: string, word: string): boolean {
+  const w = word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const end = `(?=$|[\\s;&|)"'])`;
+  const byOpen = `\\bopen\\s+(?:-[a-zA-Z]+\\s+)*(?:"(?:[^"\\n]*/)?${w}(?:\\.app)?/?"|'(?:[^'\\n]*/)?${w}(?:\\.app)?/?'|(?:[^\\s;&|"']*/)?${w}(?:\\.app)?/?${end})`;
+  const byName = `(?:^|[;&|(\\n]\\s*)(?:(?:nohup|exec|time)\\s+)?["']?(?:[^\\s;&|"']*/)?${w}${end}`;
+  return new RegExp(`${byOpen}|${byName}`, 'i').test(command);
+}
+
 export function ownerByMention<T>(word: string, sessions: { s: T; text: string; at: number }[], now: number): T | undefined {
   if (word.length < 4 || COMMON.has(word.toLowerCase())) return undefined; // too common to say who
-  const esc = word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const ran = new RegExp(`"command":"[^"]*\\b${esc}\\b`, 'i');
   return sessions
-    .filter((x) => now - x.at <= MENTION_MS && ran.test(x.text))
+    .filter((x) => now - x.at <= MENTION_MS && commandsIn(x.text).some((c) => startsProgram(c, word)))
     .sort((a, b) => b.at - a.at)[0]?.s;
 }
 

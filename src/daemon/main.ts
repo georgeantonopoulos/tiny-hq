@@ -1590,7 +1590,7 @@ async function toManager(kind: Mail, line: string, opts: { folder?: string } = {
   console.log(`manager mail: ${kind} not sent (nobody needs it): ${line.slice(0, 120)}`);
 }
 
-// The repeat-button watch (src/team/repeat-asks.ts; : every button from a
+// The repeat-button watch (src/team/repeat-asks.ts): every button from a
 // room and every permission prompt in a room is filed by kind; a second of the same kind within 7
 // days goes to your manager once, who removes the routine from the owner's plate. No tokens.
 const REPEAT = repeatPath(MANAGER_NOTES_DIR);
@@ -1609,7 +1609,7 @@ async function repeatWatch(): Promise<void> {
       if (now - row.at > REPEAT_WINDOW_MS || !row.cwd || worksIn(row.cwd, MANAGER_DIR)) continue;
       const room = (floors.latest()?.rooms ?? []).find((r) => r.kind === 'project' && r.project && worksIn(row.cwd, r.project.path));
       const kind = room && promptKind(row);
-      if (kind) fresh.push({ id: `p:${f}:${row.at}`, at: row.at, kind, room: room.name, what: `${row.tool}: ${row.what}` });
+      if (kind) fresh.push({ id: `p:${f}:${row.at}`, at: row.at, kind, room: room.name, what: kind.replace(/^prompt /, '') });
     } catch {
       /* a note being written is read next tick */
     }
@@ -2053,7 +2053,7 @@ async function fiveHourGuard(): Promise<void> {
   const held0 = new Map(state.paused.map((p) => [p.id, p]));
   // Rests for the weekly hold: a Claude room the owner didn't name, unless a line or an answer went to it, or it was
   // started since the hold came on.
-  // His lines are read first, so one typed since the last tick counts before anything is stopped.
+  // The owner's lines are read first, so one typed since the last tick counts before anything is stopped.
   if (weekly) await captureWords().catch((err) => console.error('5-hour guard: could not read the latest lines:', err));
   const clicks = weekly ? loadOfficeTyped(OFFICE_TYPED, now) : [];
   const asked = (x: (typeof ours)[number]) =>
